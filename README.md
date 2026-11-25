@@ -38,6 +38,7 @@ Tested on:
 | ✅ | Encrypted local database that survives restarts |
 | ✅ | Microphone recording |
 | ✅ | System audio capture through Chromium's output loopback, so the other side of a call is transcribed too. |
+| ⚠️ | Meeting indicator. On Wayland the script stops its drag addon from calling Xlib, which used to quit the app on click. The indicator cannot be dragged there; on X11 it can. |
 | ❌ | Apple Calendar (EventKit). Google and Microsoft calendars still work, since those run on the server. |
 | ❌ | Global hotkeys |
 | ❌ | Auto-update. Run the script again with a newer `.dmg`. |

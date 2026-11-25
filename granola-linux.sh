@@ -170,6 +170,42 @@ print("    routed system audio through Chromium's loopback capture")
 PYEOF
 
 
+step "Keeping the meeting indicator from quitting the app on Wayland"
+
+# Clicking or dragging the live meeting indicator calls startDrag() from
+# electron-click-drag-plugin, whose Linux build moves the window with Xlib. On
+# Wayland the handle from getNativeWindowHandle() is not an X11 window, so
+# XQueryPointer fails with BadWindow and Xlib's default error handler exits the
+# whole app mid-meeting. Replace the plugin's entry point (it is unpacked, so
+# this is a plain file) so the native code only runs on a positively X11
+# session. The cause was found in upstream issue 4 and PR 17.
+DRAG="$INSTALL_DIR/resources/app.asar.unpacked/node_modules/electron-click-drag-plugin"
+if [[ -f "$DRAG/index.js" && -f "$DRAG/build/Release/linux-x64/drag.node" ]]; then
+  cat > "$DRAG/index.js" <<'JSEOF'
+// Replaced by Granola-for-Linux (granola-linux.sh). The Linux build of this
+// addon moves the window with Xlib. On Wayland the window handle is not an X11
+// window, so XQueryPointer fails with BadWindow and Xlib exits the whole app.
+// Only call the native code on a positively X11 session. Elsewhere startDrag
+// does nothing: the meeting indicator cannot be dragged, but clicking it no
+// longer quits Granola.
+const path = require('path');
+const x11 = process.argv.includes('--ozone-platform=x11') ||
+  (!process.env.WAYLAND_DISPLAY && !!process.env.DISPLAY);
+let native = null;
+module.exports = {
+  startDrag(handle) {
+    if (!x11) return;
+    native = native || require(path.join(__dirname, 'build/Release/linux-x64/drag.node'));
+    return native.startDrag(handle);
+  },
+};
+JSEOF
+  info "startDrag only calls Xlib on X11 sessions"
+elif grep -qaF 'electron-click-drag-plugin' "$INSTALL_DIR/resources/app.asar"; then
+  printf '    \033[33mwarning: electron-click-drag-plugin changed layout; on Wayland, clicking the meeting indicator may quit Granola\033[0m\n'
+fi
+
+
 step "Rebuilding better-sqlite3-multiple-ciphers for Linux"
 
 # Granola ships a *patched* fork of better-sqlite3-multiple-ciphers: it adds an
