@@ -190,7 +190,8 @@ if [[ -f "$DRAG/index.js" && -f "$DRAG/build/Release/linux-x64/drag.node" ]]; th
 // longer quits Granola.
 const path = require('path');
 const x11 = process.argv.includes('--ozone-platform=x11') ||
-  (!process.env.WAYLAND_DISPLAY && !!process.env.DISPLAY);
+  (!process.env.WAYLAND_DISPLAY && !!process.env.DISPLAY &&
+   process.env.XDG_SESSION_TYPE !== 'wayland');
 let native = null;
 module.exports = {
   startDrag(handle) {
