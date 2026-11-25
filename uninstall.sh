@@ -14,10 +14,14 @@ echo "  $DESKTOP_FILE"
 read -rp "Continue? [y/N] " reply
 [[ "$reply" =~ ^[Yy]$ ]] || { echo "Cancelled."; exit 0; }
 
-pkill -f "^$INSTALL_DIR/electron" 2>/dev/null || true
+pkill -f "^$INSTALL_DIR/(granola|electron)( |$)" 2>/dev/null || true
 sleep 1
 rm -rf "$INSTALL_DIR" "$DESKTOP_FILE"
 [[ "${1:-}" == "--purge" ]] && rm -rf "$DATA_DIR"
 
 command -v update-desktop-database >/dev/null && update-desktop-database "$(dirname "$DESKTOP_FILE")" 2>/dev/null || true
+if [[ -f /etc/apparmor.d/granola ]]; then
+  echo "The AppArmor profile needs root to remove:"
+  echo "  sudo apparmor_parser -R /etc/apparmor.d/granola && sudo rm /etc/apparmor.d/granola"
+fi
 echo "Done."

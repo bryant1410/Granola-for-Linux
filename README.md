@@ -6,13 +6,14 @@
 
 ## Run it
 
-1. Download the `.dmg` from [granola.ai/download](https://www.granola.ai/download)
+1. Download the full `.dmg`: `curl -fL -o Granola.dmg 'https://api.granola.ai/v1/download-latest?full_dmg=true'`. The button on [granola.ai/download](https://www.granola.ai/download) now gives a ~700 KB stub installer that only works on macOS.
 2. Install what you need:
-   - Debian/Ubuntu: `sudo apt install g++-11 nodejs npm python3 curl make`
+   - Debian/Ubuntu: `sudo apt install g++-11 nodejs npm python3 curl make patch`
    - Arch: `sudo pacman -S 7zip base-devel nodejs npm python curl`
-   - Fedora: `sudo dnf install p7zip gcc-c++ make nodejs npm python3 curl`
-3. Run `./granola-linux.sh "Granola - AI Notepad.dmg"`
-4. Open Granola from your app menu and sign in
+   - Fedora: `sudo dnf install p7zip gcc-c++ make nodejs npm python3 curl patch`
+3. Run `./granola-linux.sh Granola.dmg`
+4. On Ubuntu 23.10 or newer (anywhere `kernel.apparmor_restrict_unprivileged_userns` is `1`), install the AppArmor profile once. The script prints this command if the profile is missing: `sudo install -m 644 apparmor/granola /etc/apparmor.d/granola && sudo apparmor_parser -r /etc/apparmor.d/granola`
+5. Open Granola from your app menu and sign in
 
 That is it. The script installs to `~/Applications/granola`, adds a desktop entry, registers the `granola://` sign-in handler, and tests the build before it tells you it worked. Run `./uninstall.sh` to undo it.
 
@@ -26,6 +27,7 @@ Tested on:
 |---|---|---|
 | Pop!\_OS (Ubuntu 20.04 base, glibc 2.32) | 7.452.1 | 42.7.0 |
 | Arch (Omarchy, glibc 2.42, gcc 16) | 7.522.2 | 42.7.0 |
+| Ubuntu 26.04 (glibc 2.43, gcc 15) | 7.821.0 | 45.2.3 |
 
 ## What works
 
@@ -49,7 +51,7 @@ If you would rather not run the script, the conversion takes six steps:
 3. Unzip the Linux runtime into your install folder and delete `resources/default_app.asar`.
 4. Copy `app.asar`, `app.asar.unpacked`, and `icons/` from the bundle into the runtime's `resources/`. Skip every Mac binary, since they all sit behind `darwin` checks.
 5. Patch `app.asar`: make the platform string report `Windows` (Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this) and switch the Linux display-media fallback from a silent fake loopback source to Chromium's real `loopback` capture.
-6. Rebuild `better-sqlite3-multiple-ciphers` from the C++ source inside `app.asar.unpacked` using g++ 11 or newer. Granola's version adds an `updateHook()` that no public build has.
+6. Rebuild `better-sqlite3-multiple-ciphers` for Linux using g++ 11 or newer. Granola's version adds an `updateHook()` that no public build has. Granola 7.452 ships the C++ source inside `app.asar.unpacked`. Granola 7.821 ships only the macOS binary, so the script builds the npm release with `patches/better-sqlite3-multiple-ciphers-<version>.patch`. The patch adds `updateHook()`, turns on `SQLITE_ENABLE_BYTECODE_VTAB` (Granola's query cache calls `tables_used()`), and makes the code build against V8 15 in Electron 45.
 
 Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
 

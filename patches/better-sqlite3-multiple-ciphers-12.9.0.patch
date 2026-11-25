@@ -1,0 +1,177 @@
+diff -ruN a/deps/defines.gypi b/deps/defines.gypi
+--- a/deps/defines.gypi
++++ b/deps/defines.gypi
+@@ -15,6 +15,7 @@
+     'SQLITE_DEFAULT_MEMSTATUS=0',
+     'SQLITE_DEFAULT_WAL_SYNCHRONOUS=1',
+     'SQLITE_DQS=0',
++    'SQLITE_ENABLE_BYTECODE_VTAB',
+     'SQLITE_ENABLE_COLUMN_METADATA',
+     'SQLITE_ENABLE_DBSTAT_VTAB',
+     'SQLITE_ENABLE_DESERIALIZE',
+diff -ruN a/src/better_sqlite3.cpp b/src/better_sqlite3.cpp
+--- a/src/better_sqlite3.cpp
++++ b/src/better_sqlite3.cpp
+@@ -57,7 +57,7 @@
+ 
+ 	// Initialize addon instance.
+ 	Addon* addon = new Addon(isolate);
+-	v8::Local<v8::External> data = v8::External::New(isolate, addon);
++	v8::Local<v8::External> data = BS3_EXTERNAL_NEW(isolate, addon);
+ 	node::AddEnvironmentCleanupHook(isolate, Addon::Cleanup, addon);
+ 
+ 	// Create and export native-backed classes and functions.
+diff -ruN a/src/objects/database.cpp b/src/objects/database.cpp
+--- a/src/objects/database.cpp
++++ b/src/objects/database.cpp
+@@ -28,7 +28,8 @@
+ 	addon(addon),
+ 	logger(isolate, logger),
+ 	stmts(),
+-	backups() {
++	backups(),
++	update_hook() {
+ 	assert(db_handle != NULL);
+ 	addon->dbs.insert(this);
+ }
+@@ -46,6 +47,8 @@
+ 		for (Backup* backup : backups) backup->CloseHandles();
+ 		stmts.clear();
+ 		backups.clear();
++		sqlite3_update_hook(db_handle, NULL, NULL);
++		update_hook.Reset();
+ 		int status = sqlite3_close(db_handle);
+ 		assert(status == SQLITE_OK); ((void)status);
+ 	}
+@@ -138,6 +141,7 @@
+ 	SetPrototypeMethod(isolate, data, t, "close", JS_close);
+ 	SetPrototypeMethod(isolate, data, t, "defaultSafeIntegers", JS_defaultSafeIntegers);
+ 	SetPrototypeMethod(isolate, data, t, "unsafeMode", JS_unsafeMode);
++	SetPrototypeMethod(isolate, data, t, "updateHook", JS_updateHook);
+ 	SetPrototypeGetter(isolate, data, t, "open", JS_open);
+ 	SetPrototypeGetter(isolate, data, t, "inTransaction", JS_inTransaction);
+ 	return t->GetFunction(OnlyContext).ToLocalChecked();
+@@ -455,3 +459,45 @@
+ 	Database* db = Unwrap<Database>(PROPERTY_HOLDER(info));
+ 	info.GetReturnValue().Set(db->open && !static_cast<bool>(sqlite3_get_autocommit(db->db_handle)));
+ }
++
++// Granola's fork adds updateHook(fn): fn(type, database, table, rowid) runs
++// after each row change (sqlite3_update_hook). updateHook() or
++// updateHook(null) removes it. Errors thrown by fn are ignored, since a hook
++// cannot abort the statement that fired it.
++NODE_METHOD(Database::JS_updateHook) {
++	Database* db = Unwrap<Database>(info.This());
++	REQUIRE_DATABASE_OPEN(db);
++	REQUIRE_DATABASE_NOT_BUSY(db);
++	UseIsolate;
++	if (info.Length() == 0 || info[0]->IsNullOrUndefined()) {
++		sqlite3_update_hook(db->db_handle, NULL, NULL);
++		db->update_hook.Reset();
++		return;
++	}
++	if (!info[0]->IsFunction()) return ThrowTypeError("Expected first argument to be a function");
++	db->update_hook.Reset(isolate, info[0].As<v8::Function>());
++	sqlite3_update_hook(db->db_handle, UpdateHookCallback, db);
++}
++
++void Database::UpdateHookCallback(void* self, int op, const char* db_name, const char* table, sqlite3_int64 rowid) {
++	Database* db = static_cast<Database*>(self);
++	if (db->update_hook.IsEmpty()) return;
++	EasyIsolate;
++	v8::HandleScope scope(isolate);
++	const char* type =
++		op == SQLITE_INSERT ? "insert" :
++		op == SQLITE_UPDATE ? "update" :
++		op == SQLITE_DELETE ? "delete" : "unknown";
++	v8::Local<v8::Value> rowid_value;
++	if (db->safe_ints) rowid_value = v8::BigInt::New(isolate, rowid);
++	else rowid_value = v8::Number::New(isolate, static_cast<double>(rowid));
++	v8::Local<v8::Value> args[4] = {
++		StringFromUtf8(isolate, type, -1),
++		StringFromUtf8(isolate, db_name, -1),
++		StringFromUtf8(isolate, table, -1),
++		rowid_value
++	};
++	v8::TryCatch try_catch(isolate);
++	v8::MaybeLocal<v8::Value> result = db->update_hook.Get(isolate)->Call(OnlyContext, v8::Undefined(isolate), 4, args);
++	(void)result;
++}
+diff -ruN a/src/objects/database.hpp b/src/objects/database.hpp
+--- a/src/objects/database.hpp
++++ b/src/objects/database.hpp
+@@ -81,11 +81,13 @@
+ 	static NODE_METHOD(JS_close);
+ 	static NODE_METHOD(JS_defaultSafeIntegers);
+ 	static NODE_METHOD(JS_unsafeMode);
++	static NODE_METHOD(JS_updateHook);
+ 	static NODE_GETTER(JS_open);
+ 	static NODE_GETTER(JS_inTransaction);
+ 
+ 	static bool Deserialize(v8::Local<v8::Object> buffer, Addon* addon, sqlite3* db_handle, bool readonly);
+ 	static void FreeSerialization(char* data, void* _);
++	static void UpdateHookCallback(void* self, int op, const char* db_name, const char* table, sqlite3_int64 rowid);
+ 
+ 	static const int MAX_BUFFER_SIZE;
+ 	static const int MAX_STRING_SIZE;
+@@ -102,4 +104,5 @@
+ 	const v8::Global<v8::Value> logger;
+ 	std::set<Statement*, CompareStatement> stmts;
+ 	std::set<Backup*, CompareBackup> backups;
++	v8::Global<v8::Function> update_hook;
+ };
+diff -ruN a/src/util/macros.cpp b/src/util/macros.cpp
+--- a/src/util/macros.cpp
++++ b/src/util/macros.cpp
+@@ -4,30 +4,34 @@
+ #define NODE_GETTER(name) void name(v8::Local<v8::Name> _, const v8::PropertyCallbackInfo<v8::Value>& info)
+ #define INIT(name) v8::Local<v8::Function> name(v8::Isolate* isolate, v8::Local<v8::External> data)
+ 
+-#if defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 13
+-// v8::Object::GetPrototype has been deprecated. See http://crbug.com/333672197
+-#define GET_PROTOTYPE(obj) ((obj)->GetPrototypeV2())
+-#else
+-#define GET_PROTOTYPE(obj) ((obj)->GetPrototype())
+-#endif
++// V8 keeps moving these APIs: 13-14 want GetPrototypeV2()/HolderV2(), 15
++// (Electron 45) removed both again in favour of GetPrototype()/Holder(), and
++// older versions use This(). Pick whichever one the headers provide.
++namespace bs3_compat {
++template <int N> struct rank : rank<N - 1> {};
++template <> struct rank<0> {};
++template <class T> inline auto Prototype(T obj, rank<1>) -> decltype(obj->GetPrototypeV2()) { return obj->GetPrototypeV2(); }
++template <class T> inline auto Prototype(T obj, rank<0>) -> decltype(obj->GetPrototype()) { return obj->GetPrototype(); }
++template <class I> inline auto Holder(const I& info, rank<2>) -> decltype(info.HolderV2()) { return info.HolderV2(); }
++template <class I> inline auto Holder(const I& info, rank<1>) -> decltype(info.This()) { return info.This(); }
++template <class I> inline auto Holder(const I& info, rank<0>) -> decltype(info.Holder()) { return info.Holder(); }
++}
++#define GET_PROTOTYPE(obj) (bs3_compat::Prototype((obj), bs3_compat::rank<1>()))
++#define PROPERTY_HOLDER(info) (bs3_compat::Holder((info), bs3_compat::rank<2>()))
+ 
+-// PropertyCallbackInfo::This() and Holder() were removed; use HolderV2().
+-// Tracking bug for V8 API removals: http://crbug.com/333672197
+-// V8 head has since restored Holder() and deprecated HolderV2():
+-//   https://chromium.googlesource.com/v8/v8/+/main/include/v8-function-callback.h
+-//   V8_INLINE Local<Object> Holder() const;
+-//   V8_DEPRECATE_SOON("Use Holder().")
+-//   V8_INLINE Local<Object> HolderV2() const;
+-#if defined(V8_MAJOR_VERSION) && V8_MAJOR_VERSION >= 13
+-#define PROPERTY_HOLDER(info) (info).HolderV2()
++// V8 15 requires a type tag on every v8::External.
++#ifdef V8_EXTERNAL_POINTER_TAG_COUNT
++#define BS3_EXTERNAL_NEW(isolate, ptr) v8::External::New((isolate), (ptr), v8::kExternalPointerTypeTagDefault)
++#define BS3_EXTERNAL_VALUE(ext) ((ext)->Value(v8::kExternalPointerTypeTagDefault))
+ #else
+-#define PROPERTY_HOLDER(info) (info).This()
++#define BS3_EXTERNAL_NEW(isolate, ptr) v8::External::New((isolate), (ptr))
++#define BS3_EXTERNAL_VALUE(ext) ((ext)->Value())
+ #endif
+ 
+ #define EasyIsolate v8::Isolate* isolate = v8::Isolate::GetCurrent()
+ #define OnlyIsolate info.GetIsolate()
+ #define OnlyContext isolate->GetCurrentContext()
+-#define OnlyAddon static_cast<Addon*>(info.Data().As<v8::External>()->Value())
++#define OnlyAddon static_cast<Addon*>(BS3_EXTERNAL_VALUE(info.Data().As<v8::External>()))
+ #define UseIsolate v8::Isolate* isolate = OnlyIsolate
+ #define UseContext v8::Local<v8::Context> ctx = OnlyContext
+ #define UseAddon Addon* addon = OnlyAddon

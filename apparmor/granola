@@ -1,0 +1,19 @@
+# Lets Granola's Electron use unprivileged user namespaces for its Chromium
+# sandbox. Ubuntu 23.10+ blocks them by default
+# (kernel.apparmor_restrict_unprivileged_userns=1), so without this profile
+# Electron falls back to the SUID chrome-sandbox helper and aborts at launch.
+# Like Ubuntu's own profiles for Chrome and VS Code, it confines nothing else.
+# It names the binary's path, so it keeps working when the app is reinstalled.
+#
+# Install:  sudo install -m 644 apparmor/granola /etc/apparmor.d/granola
+#           sudo apparmor_parser -r /etc/apparmor.d/granola
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile granola @{HOME}/Applications/granola/granola flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/granola>
+}

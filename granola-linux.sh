@@ -4,7 +4,11 @@ set -euo pipefail
 
 DMG="${1:-}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/Applications/granola}"
-CACHE_DIR="${CACHE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.cache}"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CACHE_DIR="${CACHE_DIR:-$REPO_DIR/.cache}"
+# granola.ai/download now serves a ~700 KB stub installer that fetches the app
+# at install time. This endpoint redirects to the full disk image instead.
+FULL_DMG_URL="https://api.granola.ai/v1/download-latest?full_dmg=true"
 DESKTOP_FILE="${DESKTOP_FILE:-$HOME/.local/share/applications/granola.desktop}"
 RES="Granola/Granola.app/Contents/Resources"
 
@@ -12,7 +16,8 @@ die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[1;36m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
 
-[[ -n "$DMG" ]] || die "usage: $0 <path-to-granola.dmg>   (INSTALL_DIR=$INSTALL_DIR)"
+[[ -n "$DMG" ]] || die "usage: $0 <path-to-granola.dmg>   (INSTALL_DIR=$INSTALL_DIR)
+       get the full .dmg with: curl -fL -o Granola.dmg '$FULL_DMG_URL'"
 [[ -f "$DMG" ]] || die "no such file: $DMG"
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
@@ -21,7 +26,7 @@ mkdir -p "$CACHE_DIR"
 
 step "Checking prerequisites"
 
-for cmd in node npm python3 curl make; do
+for cmd in node npm python3 curl make patch; do
   command -v "$cmd" >/dev/null || die "'$cmd' not found. Please install it."
 done
 
@@ -52,6 +57,11 @@ info "compiler: $CXX ($($CXX -dumpversion))"
 
 
 step "Reading Electron version from the .dmg"
+
+if "$SEVENZZ" l "$DMG" 2>/dev/null | grep -q 'Install Granola\.app'; then
+  die "$DMG is Granola's stub installer (it downloads the app on macOS), not the app itself.
+       Download the full .dmg instead: curl -fL -o Granola.dmg '$FULL_DMG_URL'"
+fi
 
 "$SEVENZZ" e "$DMG" \
   "Granola/Granola.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/Info.plist" \
@@ -90,7 +100,12 @@ info "sha256 verified against electron/electron SHASUMS256.txt"
 rm -rf "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 "$SEVENZZ" x "$ZIP" -o"$INSTALL_DIR" -y >/dev/null
-chmod +x "$INSTALL_DIR/electron"
+# Electron reports app.isPackaged=false when its binary is named "electron".
+# Granola then runs as a dev build: it registers granola-dev:// instead of
+# granola://, downloads React devtools, and changes updater and crash-report
+# behaviour. Any other name makes it a packaged app.
+mv "$INSTALL_DIR/electron" "$INSTALL_DIR/granola"
+chmod +x "$INSTALL_DIR/granola"
 rm -f "$INSTALL_DIR/resources/default_app.asar"   # the "welcome to Electron" demo
 
 
@@ -161,17 +176,32 @@ step "Rebuilding better-sqlite3-multiple-ciphers for Linux"
 # updateHook() method that the renderer's cache layer calls on startup. Upstream
 # npm builds do not have it, so dropping in a stock prebuilt binary gets you a
 # window that dies with "r.updateHook is not a function".
-#
-# Their full C++ source is inside app.asar.unpacked, so build *that*. Only
-# binding.gyp is missing from the bundle; take it from the matching npm release.
 BS3="$INSTALL_DIR/resources/app.asar.unpacked/node_modules/better-sqlite3-multiple-ciphers"
 BS3_VER="$(node -p "require('$BS3/package.json').version")"
-info "building Granola's fork of v$BS3_VER from source"
 
-cp -r "$BS3" "$WORK/bs3"
 ( cd "$WORK" && npm pack "better-sqlite3-multiple-ciphers@$BS3_VER" --silent >/dev/null \
-    && tar xzf better-sqlite3-multiple-ciphers-*.tgz ) || die "could not fetch binding.gyp from npm"
-cp "$WORK/package/binding.gyp" "$WORK/bs3/"
+    && tar xzf better-sqlite3-multiple-ciphers-*.tgz ) || die "could not fetch v$BS3_VER from npm"
+if [[ -d "$BS3/src" ]]; then
+  # Older Granola builds (7.452) ship the fork's full C++ source inside
+  # app.asar.unpacked, so build *that*. Only binding.gyp is missing from the
+  # bundle; take it from the matching npm release.
+  info "building Granola's fork of v$BS3_VER from its bundled source"
+  cp -r "$BS3" "$WORK/bs3"
+  cp "$WORK/package/binding.gyp" "$WORK/bs3/"
+else
+  # Newer builds (7.821) ship only the macOS binary. Build the npm release with
+  # a patch that adds updateHook() (the fork's only native change) and adapts
+  # the code to the V8 15 API in Electron 45. Granola's own lib/ stays in place.
+  PATCH="$REPO_DIR/patches/better-sqlite3-multiple-ciphers-$BS3_VER.patch"
+  [[ -f "$PATCH" ]] || die "Granola ships no source for better-sqlite3-multiple-ciphers v$BS3_VER and patches/ has no patch for that version"
+  info "building npm v$BS3_VER + $(basename "$PATCH") (Granola ships no source)"
+  cp -r "$WORK/package" "$WORK/bs3"
+  # Some of the npm sources use CRLF line endings and the patch uses LF, so
+  # normalize the files it touches first. The compiler does not care.
+  find "$WORK/bs3/src" -type f -exec sed -i 's/\r$//' {} +
+  sed -i 's/\r$//' "$WORK/bs3/deps/"*.gypi
+  patch -d "$WORK/bs3" -p1 --forward --quiet < "$PATCH" || die "could not apply $(basename "$PATCH")"
+fi
 
 # Use npm exec, not npx: pnpm's npx shim mis-parses "node-gyp rebuild" and fails with
 # "You forgot to tell me what to run when the files changes!"
@@ -218,7 +248,7 @@ elif command -v wpctl >/dev/null 2>&1 && command -v pw-cli >/dev/null 2>&1; then
   WATCHER_PID=\$!
 fi
 
-"\$DIR/electron" --ozone-platform-hint=auto "\$@" &
+"\$DIR/granola" --ozone-platform-hint=auto "\$@" &
 APP_PID=\$!
 
 cleanup() {
@@ -255,8 +285,11 @@ command -v xdg-mime >/dev/null && xdg-mime default "$(basename "$DESKTOP_FILE")"
 
 step "Smoke-testing the native module"
 
+NEED_TABLES_USED=0
+grep -qaF 'tables_used(' "$INSTALL_DIR/resources/app.asar" && NEED_TABLES_USED=1
+
 ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" \
-  "$INSTALL_DIR/electron" -e "
+  "$INSTALL_DIR/granola" -e "
     const Database = require('$BS3/lib/index.js');
     const db = new Database('$WORK/smoke.db');
     db.pragma(\"cipher='sqlcipher'\");
@@ -267,9 +300,35 @@ ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" 
     db.prepare('INSERT INTO t VALUES (1)').run();
     if (db.prepare('SELECT count(*) c FROM t').get().c !== 1) throw new Error('insert failed');
     if (!fired) throw new Error('updateHook did not fire');
+    // Granola 7.821's query cache asks SQLite which tables each query reads.
+    // tables_used() needs SQLITE_ENABLE_BYTECODE_VTAB.
+    if ($NEED_TABLES_USED) {
+      const used = db.prepare('SELECT name FROM tables_used(?)').all('SELECT a FROM t');
+      if (!used.some(r => r.name === 't')) throw new Error('tables_used() is missing');
+    }
     db.close();
   " || die "smoke test failed, the app would not start"
-info "encrypted database + updateHook both work"
+info "encrypted database, updateHook and tables_used() all work"
+
+
+step "Checking the Chromium sandbox"
+
+# Ubuntu 23.10+ blocks unprivileged user namespaces unless an AppArmor profile
+# allows them. Without one, Electron falls back to the SUID chrome-sandbox and
+# aborts at launch ("chrome-sandbox ... owned by root and has mode 4755").
+SANDBOX_OK=1
+if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" == 1 ]] \
+   && ! grep -qsF "$INSTALL_DIR/granola" /sys/kernel/security/apparmor/profiles \
+   && ! grep -qs 'profile granola ' /etc/apparmor.d/granola; then
+  SANDBOX_OK=0
+  printf '    \033[33mGranola will not start until this AppArmor profile is installed (needs sudo, once):\033[0m\n'
+  printf '      sudo install -m 644 %q /etc/apparmor.d/granola && sudo apparmor_parser -r /etc/apparmor.d/granola\n' "$REPO_DIR/apparmor/granola"
+  [[ "$INSTALL_DIR" == "$HOME/Applications/granola" ]] \
+    || info "(edit the path in apparmor/granola first: it expects ~/Applications/granola)"
+else
+  info "ok"
+fi
 
 printf '\n\033[32m✓ Granola %s is installed.\033[0m\n' "$APP_VER"
+(( SANDBOX_OK )) || printf '  Install the AppArmor profile above first.\n'
 printf '  Launch it from your application menu, or run:\n    %s\n\n' "$INSTALL_DIR/granola.sh"
