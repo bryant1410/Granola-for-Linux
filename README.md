@@ -1,5 +1,15 @@
 # Granola on Linux
 
+> This fork of [tirtha4/Granola-for-Linux](https://github.com/tirtha4/Granola-for-Linux) gathers fixes for current Granola releases (7.821, Electron 45) and current distros while they wait upstream. On top of upstream it has:
+>
+> - Support for Granola 7.749+, which no longer ships the source of its SQLite fork. The script builds the npm release with a patch, like upstream [#22](https://github.com/tirtha4/Granola-for-Linux/pull/22).
+> - A clear error for Granola's stub installer, with the link to the full `.dmg`, like [#14](https://github.com/tirtha4/Granola-for-Linux/pull/14).
+> - The Electron binary renamed so Granola runs as a packaged app, like [#16](https://github.com/tirtha4/Granola-for-Linux/pull/16).
+> - An AppArmor profile for Ubuntu 23.10+, like [#15](https://github.com/tirtha4/Granola-for-Linux/pull/15).
+> - A fix for the meeting indicator quitting the app on Wayland. [#17](https://github.com/tirtha4/Granola-for-Linux/pull/17) found the cause.
+> - System audio capture through Chromium's loopback, from [#19](https://github.com/tirtha4/Granola-for-Linux/pull/19) without its setuid sandbox part.
+> - `npm exec` instead of `npx`, from [#12](https://github.com/tirtha4/Granola-for-Linux/pull/12), and Electron checksum verification, from [#1](https://github.com/tirtha4/Granola-for-Linux/pull/1).
+
 [Granola](https://www.granola.ai) only ships for macOS and Windows. It is an Electron app though, so the macOS `.dmg` already holds all of the app's JavaScript, which runs anywhere. It is just attached to a macOS runtime. This repo swaps in the Linux runtime and fixes what breaks. You get a real Linux app. No Wine, no VM, no emulation.
 
 ![Granola running on Linux](docs/screenshot.png)
@@ -37,7 +47,7 @@ Tested on:
 | ✅ | Sign-in with Google, Microsoft, or SSO |
 | ✅ | Encrypted local database that survives restarts |
 | ✅ | Microphone recording |
-| ✅ | System audio capture through Chromium's output loopback, so the other side of a call is transcribed too. |
+| ⚠️ | System audio capture through Chromium's output loopback, so the other side of a call is transcribed too. Tested by the author of [#19](https://github.com/tirtha4/Granola-for-Linux/pull/19) on Electron 44; not yet verified with Granola 7.821. |
 | ⚠️ | Meeting indicator. On Wayland the script stops its drag addon from calling Xlib, which used to quit the app on click. The indicator cannot be dragged there; on X11 it can. |
 | ❌ | Apple Calendar (EventKit). Google and Microsoft calendars still work, since those run on the server. |
 | ❌ | Global hotkeys |
@@ -60,6 +70,6 @@ Four of those six fail with errors that do not point at the real cause. `granola
 
 - Nothing here gets around licensing or sign-in. You use your own account and the app talks to Granola's real servers. The only patches are a platform label their API refuses to accept and a Linux audio source selection that Granola gets wrong.
 - Granola's code belongs to Granola. Do not commit `app.asar` or the `.dmg`. The `.gitignore` covers both.
-- System audio uses Chromium's loopback of the default output. Chromium lowers that monitor's capture volume on PipeWire, so the launcher watches for new capture streams and restores it while Granola runs (using `pactl`, or `wpctl`/`pw-cli` when `pactl` is not installed).
+- System audio uses Chromium's loopback of the default output. Chromium lowers that monitor's capture volume on PipeWire, so the launcher watches for new capture streams and restores it while Granola runs (using `pactl`, or `wpctl`/`pw-cli` when `pactl` is not installed). Without `pactl` (Debian/Ubuntu package `pulseaudio-utils`), it polls once a second.
 - Running the script again is safe. It wipes and rebuilds the install folder and leaves your notes in `~/.config/Granola` alone.
 - `./uninstall.sh --purge` also removes the local notes cache and login.
