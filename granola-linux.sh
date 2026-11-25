@@ -353,17 +353,17 @@ step "Checking the Chromium sandbox"
 # allows them. Without one, Electron falls back to the SUID chrome-sandbox and
 # aborts at launch ("chrome-sandbox ... owned by root and has mode 4755").
 SANDBOX_OK=1
-if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" == 1 ]] \
-   && ! grep -qsF "$INSTALL_DIR/granola" /sys/kernel/security/apparmor/profiles \
-   && ! grep -qs 'profile granola ' /etc/apparmor.d/granola; then
-  SANDBOX_OK=0
-  printf '    \033[33mGranola will not start until this AppArmor profile is installed (needs sudo, once):\033[0m\n'
-  printf '      sudo install -m 644 %q /etc/apparmor.d/granola && sudo apparmor_parser -r /etc/apparmor.d/granola\n' "$REPO_DIR/apparmor/granola"
-  [[ "$INSTALL_DIR" == "$HOME/Applications/granola" ]] \
-    || info "(edit the path in apparmor/granola first: it expects ~/Applications/granola)"
-else
-  info "ok"
+if [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" == 1 ]]; then
+  if [[ "$INSTALL_DIR" != "$HOME/Applications/granola" ]]; then
+    SANDBOX_OK=0
+    printf '    \033[33mapparmor/granola only covers ~/Applications/granola/granola. Change its path to %s/granola, then install it:\033[0m\n' "$INSTALL_DIR"
+  elif ! grep -qsF 'Applications/granola/granola' /etc/apparmor.d/granola; then
+    SANDBOX_OK=0
+    printf '    \033[33mGranola will not start until this AppArmor profile is installed (needs sudo, once):\033[0m\n'
+  fi
+  (( SANDBOX_OK )) || printf '      sudo install -m 644 %q /etc/apparmor.d/granola && sudo apparmor_parser -r /etc/apparmor.d/granola\n' "$REPO_DIR/apparmor/granola"
 fi
+(( SANDBOX_OK )) && info "ok"
 
 printf '\n\033[32m✓ Granola %s is installed.\033[0m\n' "$APP_VER"
 (( SANDBOX_OK )) || printf '  Install the AppArmor profile above first.\n'
