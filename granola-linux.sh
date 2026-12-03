@@ -16,6 +16,12 @@ die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[1;36m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
 
+case "$(uname -m)" in
+  x86_64)        EL_ARCH=x64 ;;
+  aarch64|arm64) EL_ARCH=arm64 ;;   # untested; Electron and 7-Zip publish arm64 builds
+  *) die "unsupported architecture $(uname -m) (need x86-64 or arm64)" ;;
+esac
+
 [[ -n "$DMG" ]] || die "usage: $0 <path-to-granola.dmg>   (INSTALL_DIR=$INSTALL_DIR)
        get the full .dmg with: curl -fL -o Granola.dmg '$FULL_DMG_URL'"
 [[ -f "$DMG" ]] || die "no such file: $DMG"
@@ -36,7 +42,7 @@ if [[ -z "$SEVENZZ" ]]; then
   SEVENZZ="$CACHE_DIR/7zz"
   if [[ ! -x "$SEVENZZ" ]]; then
     info "7zz not found, downloading the official static build (LZFSE support)"
-    curl -fsSL -o "$WORK/7z.tar.xz" https://www.7-zip.org/a/7z2501-linux-x64.tar.xz \
+    curl -fsSL -o "$WORK/7z.tar.xz" "https://www.7-zip.org/a/7z2501-linux-$EL_ARCH.tar.xz" \
       || die "could not download 7zz; install it manually and re-run"
     tar xf "$WORK/7z.tar.xz" -C "$CACHE_DIR" 7zz
     chmod +x "$SEVENZZ"
@@ -76,7 +82,7 @@ info "Electron $EL_VER"
 step "Fetching the Linux Electron runtime"
 
 REL="https://github.com/electron/electron/releases/download/v$EL_VER"
-ZIP="$CACHE_DIR/electron-v$EL_VER-linux-x64.zip"
+ZIP="$CACHE_DIR/electron-v$EL_VER-linux-$EL_ARCH.zip"
 SUMS="$CACHE_DIR/SHASUMS256-$EL_VER.txt"
 
 if [[ ! -f "$SUMS" ]]; then
@@ -181,30 +187,39 @@ step "Keeping the meeting indicator from quitting the app on Wayland"
 # XQueryPointer fails with BadWindow and Xlib's default error handler exits the
 # whole app mid-meeting. Replace the plugin's entry point (it is unpacked, so
 # this is a plain file) so the native code only runs on a positively X11
-# session. The cause was found in upstream issue 4 and PR 17.
+# session. The cause was found in upstream issue 4 and PR 17. Granola only
+# ships a linux-x64 build of the addon; elsewhere (arm64) the original entry
+# point throws at require time, so startDrag becomes a no-op there (upstream
+# PR 11).
 DRAG="$INSTALL_DIR/resources/app.asar.unpacked/node_modules/electron-click-drag-plugin"
-if [[ -f "$DRAG/index.js" && -f "$DRAG/build/Release/linux-x64/drag.node" ]]; then
+if [[ -f "$DRAG/index.js" && -d "$DRAG/build/Release" ]]; then
   cat > "$DRAG/index.js" <<'JSEOF'
 // Replaced by Granola-for-Linux (granola-linux.sh). The Linux build of this
 // addon moves the window with Xlib. On Wayland the window handle is not an X11
 // window, so XQueryPointer fails with BadWindow and Xlib exits the whole app.
-// Only call the native code on a positively X11 session. Elsewhere startDrag
-// does nothing: the meeting indicator cannot be dragged, but clicking it no
-// longer quits Granola.
+// Only call the native code on a positively X11 session, and only when there
+// is a Linux build for this CPU. Elsewhere startDrag does nothing: the meeting
+// indicator cannot be dragged, but clicking it no longer quits Granola.
+const fs = require('fs');
 const path = require('path');
-const x11 = process.argv.includes('--ozone-platform=x11') ||
+const bin = path.join(__dirname, `build/Release/linux-${process.arch}/drag.node`);
+const useNative = fs.existsSync(bin) && (process.argv.includes('--ozone-platform=x11') ||
   (!process.env.WAYLAND_DISPLAY && !!process.env.DISPLAY &&
-   process.env.XDG_SESSION_TYPE !== 'wayland');
+   process.env.XDG_SESSION_TYPE !== 'wayland'));
 let native = null;
 module.exports = {
   startDrag(handle) {
-    if (!x11) return;
-    native = native || require(path.join(__dirname, 'build/Release/linux-x64/drag.node'));
+    if (!useNative) return;
+    native = native || require(bin);
     return native.startDrag(handle);
   },
 };
 JSEOF
-  info "startDrag only calls Xlib on X11 sessions"
+  if [[ -f "$DRAG/build/Release/linux-$EL_ARCH/drag.node" ]]; then
+    info "startDrag only calls Xlib on X11 sessions"
+  else
+    info "no linux-$EL_ARCH build of the drag addon: the meeting indicator cannot be dragged"
+  fi
 elif grep -qaF 'electron-click-drag-plugin' "$INSTALL_DIR/resources/app.asar"; then
   printf '    \033[33mwarning: electron-click-drag-plugin changed layout; on Wayland, clicking the meeting indicator may quit Granola\033[0m\n'
 fi
@@ -264,7 +279,7 @@ fi
 # Use npm exec, not npx: pnpm's npx shim mis-parses "node-gyp rebuild" and fails with
 # "You forgot to tell me what to run when the files changes!"
 ( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npm exec --yes --before="$NPM_BEFORE" node-gyp -- rebuild --release \
-    --runtime=electron --target="$EL_VER" --arch=x64 --force_build=1 \
+    --runtime=electron --target="$EL_VER" --arch="$EL_ARCH" --force_build=1 \
     --dist-url=https://electronjs.org/headers ) >"$WORK/build.log" 2>&1 \
   || { tail -30 "$WORK/build.log"; die "native build failed (full log: $WORK/build.log)"; }
 
