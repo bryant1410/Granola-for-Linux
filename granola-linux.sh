@@ -16,6 +16,12 @@ die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[1;36m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
 
+case "$(uname -m)" in
+  x86_64)        EL_ARCH=x64 ;;
+  aarch64|arm64) EL_ARCH=arm64 ;;   # untested; Electron and 7-Zip publish arm64 builds
+  *) die "unsupported architecture $(uname -m) (need x86-64 or arm64)" ;;
+esac
+
 [[ -n "$DMG" ]] || die "usage: $0 <path-to-granola.dmg>   (INSTALL_DIR=$INSTALL_DIR)
        get the full .dmg with: curl -fL -o Granola.dmg '$FULL_DMG_URL'"
 [[ -f "$DMG" ]] || die "no such file: $DMG"
@@ -36,7 +42,7 @@ if [[ -z "$SEVENZZ" ]]; then
   SEVENZZ="$CACHE_DIR/7zz"
   if [[ ! -x "$SEVENZZ" ]]; then
     info "7zz not found, downloading the official static build (LZFSE support)"
-    curl -fsSL -o "$WORK/7z.tar.xz" https://www.7-zip.org/a/7z2501-linux-x64.tar.xz \
+    curl -fsSL -o "$WORK/7z.tar.xz" "https://www.7-zip.org/a/7z2501-linux-$EL_ARCH.tar.xz" \
       || die "could not download 7zz; install it manually and re-run"
     tar xf "$WORK/7z.tar.xz" -C "$CACHE_DIR" 7zz
     chmod +x "$SEVENZZ"
@@ -46,7 +52,10 @@ info "7zz:  $SEVENZZ"
 
 
 CXX=""
-for v in 15 14 13 12 11; do
+# Newest first. A fixed list goes stale every time GCC ships a major release,
+# and the failure is confusing: a box with only g++-16 installed under a
+# versioned name gets told it needs "g++ 11 or newer".
+for v in $(seq 30 -1 11); do
   if command -v "g++-$v" >/dev/null; then CXX="g++-$v"; CC="gcc-$v"; break; fi
 done
 if [[ -z "$CXX" ]] && command -v g++ >/dev/null; then
@@ -73,7 +82,7 @@ info "Electron $EL_VER"
 step "Fetching the Linux Electron runtime"
 
 REL="https://github.com/electron/electron/releases/download/v$EL_VER"
-ZIP="$CACHE_DIR/electron-v$EL_VER-linux-x64.zip"
+ZIP="$CACHE_DIR/electron-v$EL_VER-linux-$EL_ARCH.zip"
 SUMS="$CACHE_DIR/SHASUMS256-$EL_VER.txt"
 
 if [[ ! -f "$SUMS" ]]; then
@@ -116,7 +125,17 @@ step "Extracting the app payload"
   -o"$WORK/dmg" -y >/dev/null
 cp -r "$WORK/dmg/$RES/app.asar" "$WORK/dmg/$RES/app.asar.unpacked" \
       "$WORK/dmg/$RES/icons" "$INSTALL_DIR/resources/"
-cp "$INSTALL_DIR/resources/icons/icon.png" "$INSTALL_DIR/granola-icon.png"
+# icon.png is a black "g|" wordmark on a transparent canvas: invisible on a
+# dark launcher and not the app icon. mac-icon.png is the lime squircle Granola
+# ships on macOS.
+ICON_SRC="$INSTALL_DIR/resources/icons/mac-icon.png"
+[[ -f "$ICON_SRC" ]] || ICON_SRC="$INSTALL_DIR/resources/icons/icon.png"
+cp "$ICON_SRC" "$INSTALL_DIR/granola-icon.png"
+# The tray loads iconTemplate.png, a black macOS menu-bar template that
+# disappears on a dark panel. Show the app icon there instead.
+if [[ -f "$INSTALL_DIR/resources/icons/mac-icon.png" ]]; then
+  cp "$INSTALL_DIR/resources/icons/mac-icon.png" "$INSTALL_DIR/resources/icons/iconTemplate.png"
+fi
 "$SEVENZZ" e "$DMG" "Granola/Granola.app/Contents/Info.plist" -o"$WORK/appinfo" -y >/dev/null 2>&1 || true
 APP_VER="$(grep -A1 CFBundleShortVersionString "$WORK/appinfo/Info.plist" 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
 info "Granola ${APP_VER:-?} payload installed"
@@ -178,30 +197,39 @@ step "Keeping the meeting indicator from quitting the app on Wayland"
 # XQueryPointer fails with BadWindow and Xlib's default error handler exits the
 # whole app mid-meeting. Replace the plugin's entry point (it is unpacked, so
 # this is a plain file) so the native code only runs on a positively X11
-# session. The cause was found in upstream issue 4 and PR 17.
+# session. The cause was found in upstream issue 4 and PR 17. Granola only
+# ships a linux-x64 build of the addon; elsewhere (arm64) the original entry
+# point throws at require time, so startDrag becomes a no-op there (upstream
+# PR 11).
 DRAG="$INSTALL_DIR/resources/app.asar.unpacked/node_modules/electron-click-drag-plugin"
-if [[ -f "$DRAG/index.js" && -f "$DRAG/build/Release/linux-x64/drag.node" ]]; then
+if [[ -f "$DRAG/index.js" && -d "$DRAG/build/Release" ]]; then
   cat > "$DRAG/index.js" <<'JSEOF'
 // Replaced by Granola-for-Linux (granola-linux.sh). The Linux build of this
 // addon moves the window with Xlib. On Wayland the window handle is not an X11
 // window, so XQueryPointer fails with BadWindow and Xlib exits the whole app.
-// Only call the native code on a positively X11 session. Elsewhere startDrag
-// does nothing: the meeting indicator cannot be dragged, but clicking it no
-// longer quits Granola.
+// Only call the native code on a positively X11 session, and only when there
+// is a Linux build for this CPU. Elsewhere startDrag does nothing: the meeting
+// indicator cannot be dragged, but clicking it no longer quits Granola.
+const fs = require('fs');
 const path = require('path');
-const x11 = process.argv.includes('--ozone-platform=x11') ||
+const bin = path.join(__dirname, `build/Release/linux-${process.arch}/drag.node`);
+const useNative = fs.existsSync(bin) && (process.argv.includes('--ozone-platform=x11') ||
   (!process.env.WAYLAND_DISPLAY && !!process.env.DISPLAY &&
-   process.env.XDG_SESSION_TYPE !== 'wayland');
+   process.env.XDG_SESSION_TYPE !== 'wayland'));
 let native = null;
 module.exports = {
   startDrag(handle) {
-    if (!x11) return;
-    native = native || require(path.join(__dirname, 'build/Release/linux-x64/drag.node'));
+    if (!useNative) return;
+    native = native || require(bin);
     return native.startDrag(handle);
   },
 };
 JSEOF
-  info "startDrag only calls Xlib on X11 sessions"
+  if [[ -f "$DRAG/build/Release/linux-$EL_ARCH/drag.node" ]]; then
+    info "startDrag only calls Xlib on X11 sessions"
+  else
+    info "no linux-$EL_ARCH build of the drag addon: the meeting indicator cannot be dragged"
+  fi
 elif grep -qaF 'electron-click-drag-plugin' "$INSTALL_DIR/resources/app.asar"; then
   printf '    \033[33mwarning: electron-click-drag-plugin changed layout; on Wayland, clicking the meeting indicator may quit Granola\033[0m\n'
 fi
@@ -226,9 +254,10 @@ if [[ -d "$BS3/src" ]]; then
   cp -r "$BS3" "$WORK/bs3"
   cp "$WORK/package/binding.gyp" "$WORK/bs3/"
 else
-  # Newer builds (7.821) ship only the macOS binary. Build the npm release with
-  # a patch that adds updateHook() (the fork's only native change) and adapts
-  # the code to the V8 15 API in Electron 45. Granola's own lib/ stays in place.
+  # Newer builds (7.821+) ship only the macOS binary. Build the npm release with
+  # a patch that adds updateHook() (the fork's only native change); the 12.x
+  # patch also adapts the code to the V8 15 API in Electron 45. Granola's own
+  # lib/ stays in place.
   PATCH="$REPO_DIR/patches/better-sqlite3-multiple-ciphers-$BS3_VER.patch"
   [[ -f "$PATCH" ]] || die "Granola ships no source for better-sqlite3-multiple-ciphers v$BS3_VER and patches/ has no patch for that version"
   info "building npm v$BS3_VER + $(basename "$PATCH") (Granola ships no source)"
@@ -240,10 +269,27 @@ else
   patch -d "$WORK/bs3" -p1 --forward --quiet < "$PATCH" || die "could not apply $(basename "$PATCH")"
 fi
 
+# Supply-chain guard for the packages npm resolves by range (node-gyp,
+# node-addon-api): only take versions published at least 7 days ago, so a
+# freshly hijacked release is not pulled in. --before works on every npm, unlike
+# --min-release-age (npm 11.10+). The better-sqlite3 version itself is pinned
+# by Granola's bundle, so it is fetched as is.
+NPM_BEFORE="$(date -u -d '7 days ago' +%Y-%m-%d)"
+
+# 13.x (Granola 7.891) is a Node-API addon: binding.gyp needs node-addon-api's
+# headers, and it skips the native build when the package ships a prebuilt
+# binary for the host. Prebuilts lack updateHook, so delete them and force the
+# build.
+rm -rf "$WORK/bs3/prebuilds"
+if grep -q node-addon-api "$WORK/bs3/binding.gyp"; then
+  ( cd "$WORK/bs3" && npm install --omit=dev --ignore-scripts --no-audit --no-fund \
+      --no-package-lock --before="$NPM_BEFORE" --silent >/dev/null ) || die "could not install node-addon-api from npm"
+fi
+
 # Use npm exec, not npx: pnpm's npx shim mis-parses "node-gyp rebuild" and fails with
 # "You forgot to tell me what to run when the files changes!"
-( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npm exec --yes node-gyp -- rebuild --release \
-    --runtime=electron --target="$EL_VER" --arch=x64 \
+( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npm exec --yes --before="$NPM_BEFORE" node-gyp -- rebuild --release \
+    --runtime=electron --target="$EL_VER" --arch="$EL_ARCH" --force_build=1 \
     --dist-url=https://electronjs.org/headers ) >"$WORK/build.log" 2>&1 \
   || { tail -30 "$WORK/build.log"; die "native build failed (full log: $WORK/build.log)"; }
 
@@ -310,7 +356,7 @@ Comment=AI Notepad for meetings
 Exec=$INSTALL_DIR/granola.sh %U
 Icon=$INSTALL_DIR/granola-icon.png
 Terminal=false
-Categories=Office;Utility;
+Categories=Office;
 StartupWMClass=granola
 MimeType=x-scheme-handler/granola;
 EOF
@@ -333,7 +379,10 @@ ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" 
     db.pragma(\"key='smoketest'\");
     db.exec('CREATE TABLE t(a)');
     let fired = false;
-    db.updateHook(() => { fired = true; });
+    // Granola reads the table name from the third argument.
+    db.updateHook((op, dbName, table, rowid) => {
+      fired = op === 'insert' && dbName === 'main' && table === 't' && rowid === 1;
+    });
     db.prepare('INSERT INTO t VALUES (1)').run();
     if (db.prepare('SELECT count(*) c FROM t').get().c !== 1) throw new Error('insert failed');
     if (!fired) throw new Error('updateHook did not fire');

@@ -1,14 +1,19 @@
 # Granola on Linux
 
-> This fork of [tirtha4/Granola-for-Linux](https://github.com/tirtha4/Granola-for-Linux) gathers fixes for current Granola releases (7.821, Electron 45) and current distros while they wait upstream. On top of upstream it has:
+> This fork of [tirtha4/Granola-for-Linux](https://github.com/tirtha4/Granola-for-Linux) gathers fixes for current Granola releases (7.891, Electron 45) and current distros while they wait upstream. On top of upstream it has:
 >
 > - Support for Granola 7.749+, which no longer ships the source of its SQLite fork. The script builds the npm release with a patch, like upstream [#22](https://github.com/tirtha4/Granola-for-Linux/pull/22).
+- Support for Granola 7.891, whose SQLite fork moved to better-sqlite3-multiple-ciphers 13.x (Node-API), from [#23](https://github.com/tirtha4/Granola-for-Linux/pull/23) without its automatic updater.
 > - A clear error for Granola's stub installer, with the link to the full `.dmg`, like [#14](https://github.com/tirtha4/Granola-for-Linux/pull/14).
 > - The Electron binary renamed so Granola runs as a packaged app, like [#16](https://github.com/tirtha4/Granola-for-Linux/pull/16).
 > - An AppArmor profile for Ubuntu 23.10+, like [#15](https://github.com/tirtha4/Granola-for-Linux/pull/15).
 > - A fix for the meeting indicator quitting the app on Wayland. [#17](https://github.com/tirtha4/Granola-for-Linux/pull/17) found the cause.
 > - System audio capture through Chromium's loopback, from [#19](https://github.com/tirtha4/Granola-for-Linux/pull/19) without its setuid sandbox part.
 > - `npm exec` instead of `npx`, from [#12](https://github.com/tirtha4/Granola-for-Linux/pull/12), and Electron checksum verification, from [#1](https://github.com/tirtha4/Granola-for-Linux/pull/1).
+- npm only installs build tools (node-gyp, node-addon-api) published at least 7 days ago, the idea of [#18](https://github.com/tirtha4/Granola-for-Linux/pull/18) using `--before` so it works on any npm.
+- The compiler search finds `g++-16` and later, and the desktop entry has a single main category, from [#2](https://github.com/tirtha4/Granola-for-Linux/pull/2).
+- Untested arm64 support: the script picks the arm64 Electron and 7-Zip builds, from [#10](https://github.com/tirtha4/Granola-for-Linux/pull/10), and turns the meeting indicator's drag addon (x64 only) into a no-op there, the idea of [#11](https://github.com/tirtha4/Granola-for-Linux/pull/11).
+- Granola's real app icon for the launcher and the tray instead of the black wordmark and macOS menu-bar template, from [#8](https://github.com/tirtha4/Granola-for-Linux/pull/8).
 
 [Granola](https://www.granola.ai) only ships for macOS and Windows. It is an Electron app though, so the macOS `.dmg` already holds all of the app's JavaScript, which runs anywhere. It is just attached to a macOS runtime. This repo swaps in the Linux runtime and fixes what breaks. You get a real Linux app. No Wine, no VM, no emulation.
 
@@ -27,7 +32,7 @@
 
 That is it. The script installs to `~/Applications/granola`, adds a desktop entry, registers the `granola://` sign-in handler, and tests the build before it tells you it worked. Run `./uninstall.sh` to undo it.
 
-Set `INSTALL_DIR=` to install somewhere else. You need x86-64 and g++ 11 or newer.
+Set `INSTALL_DIR=` to install somewhere else. You need x86-64 or arm64 (arm64 is untested) and g++ 11 or newer.
 
 If your distro packages a modern `7zz` (Arch's `7zip`, for example), the script uses it and skips the download from 7-zip.org entirely. Only `p7zip`-era builds are too old — see step 1 under *Build it yourself*.
 
@@ -38,6 +43,7 @@ Tested on:
 | Pop!\_OS (Ubuntu 20.04 base, glibc 2.32) | 7.452.1 | 42.7.0 |
 | Arch (Omarchy, glibc 2.42, gcc 16) | 7.522.2 | 42.7.0 |
 | Ubuntu 26.04 (glibc 2.43, gcc 15) | 7.821.0 | 45.2.3 |
+| Ubuntu 26.10 (glibc 2.44, gcc 15) | 7.891.3 | 45.5.0 |
 
 ## What works
 
@@ -62,7 +68,7 @@ If you would rather not run the script, the conversion takes six steps:
 3. Unzip the Linux runtime into your install folder and delete `resources/default_app.asar`.
 4. Copy `app.asar`, `app.asar.unpacked`, and `icons/` from the bundle into the runtime's `resources/`. Skip every Mac binary, since they all sit behind `darwin` checks.
 5. Patch `app.asar`: make the platform string report `Windows` (Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this) and switch the Linux display-media fallback from a silent fake loopback source to Chromium's real `loopback` capture.
-6. Rebuild `better-sqlite3-multiple-ciphers` for Linux using g++ 11 or newer. Granola's version adds an `updateHook()` that no public build has. Granola 7.452 ships the C++ source inside `app.asar.unpacked`. Granola 7.821 ships only the macOS binary, so the script builds the npm release with `patches/better-sqlite3-multiple-ciphers-<version>.patch`. The patch adds `updateHook()`, turns on `SQLITE_ENABLE_BYTECODE_VTAB` (Granola's query cache calls `tables_used()`), and makes the code build against V8 15 in Electron 45.
+6. Rebuild `better-sqlite3-multiple-ciphers` for Linux using g++ 11 or newer. Granola's version adds an `updateHook()` that no public build has. Granola 7.452 ships the C++ source inside `app.asar.unpacked`. Granola 7.821 and later ship only the macOS binary, so the script builds the npm release with `patches/better-sqlite3-multiple-ciphers-<version>.patch`. The patch adds `updateHook()` and turns on `SQLITE_ENABLE_BYTECODE_VTAB` (Granola's query cache calls `tables_used()`). The 12.x patch (Granola 7.821) also makes the code build against V8 15 in Electron 45; 13.x (Granola 7.891) is a Node-API addon and needs no such fix, but needs `node-addon-api` and a forced build so its bundled prebuilts are not used.
 
 Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
 
