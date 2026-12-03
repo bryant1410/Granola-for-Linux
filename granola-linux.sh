@@ -131,11 +131,66 @@ cp -r "$WORK/dmg/$RES/app.asar" "$WORK/dmg/$RES/app.asar.unpacked" \
 ICON_SRC="$INSTALL_DIR/resources/icons/mac-icon.png"
 [[ -f "$ICON_SRC" ]] || ICON_SRC="$INSTALL_DIR/resources/icons/icon.png"
 cp "$ICON_SRC" "$INSTALL_DIR/granola-icon.png"
-# The tray loads iconTemplate.png, a black macOS menu-bar template that
-# disappears on a dark panel. Show the app icon there instead.
-if [[ -f "$INSTALL_DIR/resources/icons/mac-icon.png" ]]; then
-  cp "$INSTALL_DIR/resources/icons/mac-icon.png" "$INSTALL_DIR/resources/icons/iconTemplate.png"
-fi
+# The tray loads iconTemplate.png. On macOS that is a "template" image the
+# menu bar recolours; Linux shows it as is, black. Chromium also picks the
+# @2x/@3x copies for the tray (the panel asks for 48 px), so all three are
+# turned white, keeping their alpha. White, not theme-dependent: GNOME's top
+# bar is dark in both light and dark mode, and the panel colour is not
+# something the app can query.
+python3 - "$INSTALL_DIR/resources/icons" <<'PYEOF'
+import pathlib, struct, sys, zlib
+
+def chunks(data):
+    pos = 8
+    while pos < len(data):
+        n, kind = struct.unpack_from(">I4s", data, pos)
+        yield kind, data[pos + 8:pos + 8 + n]
+        pos += 12 + n
+
+def decode(data):
+    ihdr = dict(chunks(data))[b"IHDR"]
+    w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", ihdr)
+    if (depth, ctype, interlace) != (8, 6, 0):
+        sys.exit(f"unexpected PNG format {depth}/{ctype}/{interlace}; Granola's tray icon changed")
+    raw = zlib.decompress(b"".join(c for k, c in chunks(data) if k == b"IDAT"))
+    stride, bpp, rows, prev = w * 4, 4, [], bytearray(w * 4)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+            if f == 1: line[i] = (line[i] + a) & 255
+            elif f == 2: line[i] = (line[i] + b) & 255
+            elif f == 3: line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c; pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line); prev = line
+    return w, h, rows
+
+def encode(w, h, rows):
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    raw = b"".join(b"\0" + bytes(r) for r in rows)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+icons = sorted(pathlib.Path(sys.argv[1]).glob("iconTemplate*.png"))
+if not icons:
+    sys.exit("no iconTemplate*.png; Granola's tray icon changed")
+for path in icons:
+    w, h, rows = decode(path.read_bytes())
+    alpha = [r[3::4] for r in rows]
+    for r in rows:
+        for i in range(0, len(r), 4):
+            r[i:i + 3] = bytes(255 - v for v in r[i:i + 3])
+    path.write_bytes(encode(w, h, rows))
+    # Read it back: same alpha, and every visible pixel is now light.
+    _, _, check = decode(path.read_bytes())
+    assert [r[3::4] for r in check] == alpha, path
+    assert all(min(r[i:i + 3]) >= 128 for r in check for i in range(0, len(r), 4) if r[i + 3]), path
+print(f"    tray icon turned white: {', '.join(p.name for p in icons)}")
+PYEOF
 "$SEVENZZ" e "$DMG" "Granola/Granola.app/Contents/Info.plist" -o"$WORK/appinfo" -y >/dev/null 2>&1 || true
 APP_VER="$(grep -A1 CFBundleShortVersionString "$WORK/appinfo/Info.plist" 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
 info "Granola ${APP_VER:-?} payload installed"
