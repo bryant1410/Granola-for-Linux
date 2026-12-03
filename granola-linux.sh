@@ -616,6 +616,7 @@ ELECTRON_RUN_AS_NODE=1 HOME="$WORK/host-home" "$INSTALL_DIR/granola" -e "
       let buf = '';
       c.on('data', (d) => { buf += d; if (buf.endsWith('\n') && JSON.parse(buf).type === 'ping') c.write(JSON.stringify({ type: 'pong' }) + '\n'); });
     }).listen(sock, () => {
+      require('fs').chmodSync(sock, 0o600);   // as Granola does; the host refuses a group/other-writable socket
       const host = spawn('$NATIVE_DIR/chrome-extension-host', ['chrome-extension://opaadbjlebbbnmjjgdmdllingedoleml/'], { stdio: ['pipe', 'pipe', 'inherit'] });
       host.stdout.on('data', (d) => {
         if (d.length < 4 || JSON.parse(d.subarray(4, 4 + d.readUInt32LE(0))).type !== 'pong') fail('unexpected reply ' + d);

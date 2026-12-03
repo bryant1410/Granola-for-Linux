@@ -8,13 +8,16 @@
 //                     listens on: /tmp/granola-chrome-extension-<id>.sock, where
 //                     <id> is the first 12 hex digits of sha256($HOME)
 //
-// It reads no files, opens no network connections, and starts no processes.
+// It writes no files, opens no network connections, and starts no processes.
+// It connects only to a socket that this user owns (see checkSocket).
 // Ported from tirtha4/Granola-for-Linux#5 by Kieran (TigerWolf), updated for
 // Granola 7.891's host name and socket path.
 
 const crypto = require('crypto');
+const fs = require('fs');
 const net = require('net');
 const os = require('os');
+const nodePath = require('path');
 
 const TO_APP_MAX = 64 * 1024 * 1024; // Chrome's limit for extension -> host
 const TO_CHROME_MAX = 1024 * 1024;   // Chrome's limit for host -> extension
@@ -23,6 +26,26 @@ const RETRY_MS = 1500;
 function socketPath(home = os.homedir()) {
   const id = crypto.createHash('sha256').update(home).digest('hex').slice(0, 12);
   return `/tmp/granola-chrome-extension-${id}.sock`;
+}
+
+// Granola fixes its socket at a path in /tmp, so another local user could
+// create it first (Granola then fails to replace it) and read or inject
+// extension messages. Only talk to a socket that is ours: a socket file owned
+// by this user with no group or other write bits, in a directory owned by
+// root or this user that others cannot write to unless it is sticky (/tmp is
+// 1777: only the owner can then remove or rename our socket). Returns the
+// lstat result, or throws with the reason.
+function checkSocket(path, { lstat = fs.lstatSync, uid = process.getuid() } = {}) {
+  const st = lstat(path);
+  if (!st.isSocket()) throw new Error(`${path} is not a socket`);
+  if (st.uid !== uid) throw new Error(`${path} belongs to uid ${st.uid}, not ${uid}`);
+  if (st.mode & 0o022) throw new Error(`${path} is writable by group or others`);
+  const dir = nodePath.dirname(path);
+  const dt = lstat(dir);
+  if (!dt.isDirectory()) throw new Error(`${dir} is not a directory`);
+  if (dt.uid !== 0 && dt.uid !== uid) throw new Error(`${dir} belongs to uid ${dt.uid}`);
+  if ((dt.mode & 0o022) && !(dt.mode & 0o1000)) throw new Error(`${dir} is writable by others and not sticky`);
+  return st;
 }
 
 function frame(json) {
@@ -71,19 +94,44 @@ function run({ stdin = process.stdin, stdout = process.stdout, path = socketPath
     stdout.write(frame(line));
   });
 
+  let lastRefusal = '';
+  const retry = () => setTimeout(connect, RETRY_MS).unref();
+  const refuse = (why) => {
+    if (why !== lastRefusal) log(`not connecting: ${why}`);
+    lastRefusal = why;
+  };
+
   function connect() {
+    let before;
+    try {
+      before = checkSocket(path);
+    } catch (e) {
+      // ENOENT: Granola is not running yet. Anything else: refuse, say why.
+      if (e.code !== 'ENOENT') refuse(e.message);
+      return retry();
+    }
     const s = net.createConnection(path);
     s.on('connect', () => {
+      // Node cannot read the peer's uid (SO_PEERCRED). Check the path again
+      // instead: the same inode, still ours, means we reached the socket we
+      // checked, not one swapped in between.
+      let after;
+      try { after = checkSocket(path); } catch (e) { refuse(e.message); return s.destroy(); }
+      if (after.ino !== before.ino || after.dev !== before.dev) {
+        refuse(`${path} changed while connecting`);
+        return s.destroy();
+      }
+      lastRefusal = '';
       sock = s;
+      s.on('data', toChrome);
       for (const line of queue) s.write(line);
       queue = [];
     });
-    s.on('data', toChrome);
     s.on('error', () => {});
     // Granola is not running yet, or restarted: try again.
     s.on('close', () => {
       if (sock === s) sock = null;
-      setTimeout(connect, RETRY_MS).unref();
+      retry();
     });
   }
   connect();
@@ -101,6 +149,6 @@ function run({ stdin = process.stdin, stdout = process.stdout, path = socketPath
   stdin.on('end', () => process.exit(0));
 }
 
-module.exports = { socketPath, frame, chromeReader, lineReader, run };
+module.exports = { socketPath, checkSocket, frame, chromeReader, lineReader, run };
 
 if (require.main === module) run();

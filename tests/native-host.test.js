@@ -49,7 +49,8 @@ function fakeApp(sockPath) {
       }
     });
   });
-  return new Promise((r) => server.listen(sockPath, () => r({ server, got })));
+  // Granola chmods its socket to 0600 right after listening; do the same.
+  return new Promise((r) => server.listen(sockPath, () => { fs.chmodSync(sockPath, 0o600); r({ server, got }); }));
 }
 
 function sandboxHome() {
@@ -103,4 +104,61 @@ test('exits when Chrome closes stdin', async (t) => {
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const code = await new Promise((r) => host.on('exit', r));
   assert.equal(code, 0);
+});
+
+// Fake lstat results for checkSocket.
+function fakeStat({ socket = false, dir = false, uid = 1000, mode = 0o600, ino = 1 }) {
+  return { isSocket: () => socket, isDirectory: () => dir, uid, mode, ino, dev: 1 };
+}
+function lstatOf(sock, parent) {
+  return (p) => (p === '/tmp/x.sock' ? fakeStat({ socket: true, ...sock }) : fakeStat({ dir: true, ...parent }));
+}
+
+test('checkSocket trusts only our own socket in a safe directory', () => {
+  const ok = { lstat: lstatOf({}, { uid: 0, mode: 0o41777 }), uid: 1000 };
+  assert.doesNotThrow(() => bridge.checkSocket('/tmp/x.sock', ok));
+  const bad = [
+    [lstatOf({ uid: 1001 }, { uid: 0, mode: 0o41777 }), /belongs to uid 1001/],          // squatted by another user
+    [lstatOf({ mode: 0o140666 }, { uid: 0, mode: 0o41777 }), /writable by group or others/],
+    [lstatOf({ mode: 0o140620 }, { uid: 0, mode: 0o41777 }), /writable by group or others/],
+    [lstatOf({ socket: false }, { uid: 0, mode: 0o41777 }), /not a socket/],
+    [lstatOf({}, { uid: 0, mode: 0o40777 }), /writable by others and not sticky/],
+    [lstatOf({}, { uid: 1001, mode: 0o40700 }), /belongs to uid 1001/],
+  ];
+  for (const [lstat, why] of bad) assert.throws(() => bridge.checkSocket('/tmp/x.sock', { lstat, uid: 1000 }), why);
+});
+
+// A squatted socket: right path, but writable by everyone. The host must not
+// connect, and must say why.
+async function refusesSquat(t, prepare) {
+  const { home, sock } = sandboxHome();
+  const { server, got } = await fakeApp(sock);
+  let clients = 0;
+  server.on('connection', () => { clients++; });
+  prepare(sock);
+  const host = spawn(process.execPath, [BRIDGE], { env: { ...process.env, HOME: home }, stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => { host.kill(); server.close(); fs.rmSync(sock, { force: true }); fs.rmSync(home, { recursive: true, force: true }); });
+  let stderr = '';
+  host.stderr.on('data', (d) => { stderr += d; });
+  host.stdin.write(framed({ type: 'secret' }));
+  await new Promise((r) => setTimeout(r, 2000));
+  assert.equal(clients, 0);
+  assert.deepEqual(got, []);
+  return stderr;
+}
+
+test('refuses a socket writable by group or others', async (t) => {
+  const stderr = await refusesSquat(t, (sock) => fs.chmodSync(sock, 0o666));
+  assert.match(stderr, /not connecting: .* is writable by group or others/);
+});
+
+test('refuses a path that is not a socket', async (t) => {
+  const { home, sock } = sandboxHome();
+  fs.writeFileSync(sock, '');
+  const host = spawn(process.execPath, [BRIDGE], { env: { ...process.env, HOME: home }, stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => { host.kill(); fs.rmSync(sock, { force: true }); fs.rmSync(home, { recursive: true, force: true }); });
+  let stderr = '';
+  host.stderr.on('data', (d) => { stderr += d; });
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.match(stderr, /not connecting: .* is not a socket/);
 });
