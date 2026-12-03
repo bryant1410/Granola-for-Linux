@@ -52,6 +52,18 @@ Tested on:
 | Ubuntu 26.04 (glibc 2.43, gcc 15) | 7.821.0 | 45.2.3 |
 | Ubuntu 26.10 (glibc 2.44, gcc 15) | 7.891.3 | 45.5.0 |
 
+## AppImage
+
+`./make-appimage.sh Granola.dmg [output.AppImage]` builds the same app and packages it as a local AppImage (default `./Granola-<version>-<arch>.AppImage`). It downloads appimagetool 1.9.1 and the AppImage runtime from their GitHub releases, checks both against pinned SHA-256 sums, and uploads nothing. The AppImage adds no desktop entry or `granola://` handler; use your AppImage integration tool for that.
+
+- Granola's own updater stays off inside it: Granola publishes no Linux feed.
+- "Open Granola when you log in" starts the AppImage file.
+- The Chromium sandbox stays on. On Ubuntu 23.10+ (user namespaces restricted) it cannot start, because an AppImage mounts at a new `/tmp/.mount_*` path each run and no path-based AppArmor profile fits. Use `granola-linux.sh` and its profile there rather than `--no-sandbox`, which would turn the sandbox off for an app that renders remote content.
+
+## CI
+
+`.github/workflows/check.yml` runs on pushes and pull requests to `main`, daily, and on demand. It reads Granola's update feed, downloads that version's full `.dmg`, runs `granola-linux.sh` with its self-test and `make-appimage.sh`, plus `shellcheck` and the unit tests. The job name shows the Granola version. It uploads no artifacts and caches nothing, since the `.dmg` and the built app are Granola's code. A failed daily run opens (or comments on) one issue.
+
 ## What works
 
 | | |

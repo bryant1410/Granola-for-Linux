@@ -27,26 +27,28 @@ function launcherPath(execPath) {
   return fs.existsSync(sh) ? sh : execPath;
 }
 
-function desktopEntry(execPath) {
-  const icon = path.join(path.dirname(execPath), 'granola-icon.png');
+// `launcher` overrides what the entry starts: an AppImage passes its own file,
+// since the binary's path inside the AppImage mount changes every run (so the
+// icon next to it is left out too).
+function desktopEntry(execPath, launcher) {
   return [
     '[Desktop Entry]',
     'Type=Application',
     'Name=Granola',
     'Comment=AI Notepad for meetings',
-    `Exec=${quoteExecArg(launcherPath(execPath))}`,
-    `Icon=${icon}`,
+    `Exec=${quoteExecArg(launcher || launcherPath(execPath))}`,
+    ...(launcher ? [] : [`Icon=${path.join(path.dirname(execPath), 'granola-icon.png')}`]),
     'Terminal=false',
     'X-GNOME-Autostart-enabled=true',
     '',
   ].join('\n');
 }
 
-function setOpenAtLogin(enabled, { execPath = process.execPath, env = process.env } = {}) {
+function setOpenAtLogin(enabled, { execPath = process.execPath, env = process.env, launcher } = {}) {
   const file = autostartFile(env);
   if (enabled) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, desktopEntry(execPath));
+    fs.writeFileSync(file, desktopEntry(execPath, launcher));
   } else {
     fs.rmSync(file, { force: true });
   }

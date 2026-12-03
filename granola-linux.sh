@@ -10,6 +10,9 @@ CACHE_DIR="${CACHE_DIR:-$REPO_DIR/.cache}"
 # at install time. This endpoint redirects to the full disk image instead.
 FULL_DMG_URL="https://api.granola.ai/v1/download-latest?full_dmg=true"
 DESKTOP_FILE="${DESKTOP_FILE:-$HOME/.local/share/applications/granola.desktop}"
+# NO_DESKTOP=1 builds the app only: no desktop entry, no granola:// handler, no
+# sandbox check. make-appimage.sh uses it.
+NO_DESKTOP="${NO_DESKTOP:-0}"
 RES="Granola/Granola.app/Contents/Resources"
 
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -454,6 +457,7 @@ wait "\$APP_PID"
 EOF
 chmod +x "$INSTALL_DIR/granola.sh"
 
+if [[ "$NO_DESKTOP" != 1 ]]; then
 mkdir -p "$(dirname "$DESKTOP_FILE")"
 cat > "$DESKTOP_FILE" <<EOF
 [Desktop Entry]
@@ -471,6 +475,7 @@ EOF
 command -v update-desktop-database >/dev/null && update-desktop-database "$(dirname "$DESKTOP_FILE")" 2>/dev/null || true
 
 command -v xdg-mime >/dev/null && xdg-mime default "$(basename "$DESKTOP_FILE")" x-scheme-handler/granola 2>/dev/null || true
+fi
 
 
 step "Smoke-testing the native module"
@@ -522,6 +527,11 @@ ELECTRON_RUN_AS_NODE=1 XDG_CONFIG_HOME="$WORK/xdg" "$INSTALL_DIR/granola" -e "
   " || die "the login-item shim is broken"
 info "app.asar starts the Linux shim, and the login item toggles an autostart entry"
 
+
+if [[ "$NO_DESKTOP" == 1 ]]; then
+  printf '\n\033[32m✓ Granola %s is built in %s.\033[0m\n' "$APP_VER" "$INSTALL_DIR"
+  exit 0
+fi
 
 step "Checking the Chromium sandbox"
 
