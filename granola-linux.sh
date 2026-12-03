@@ -475,7 +475,22 @@ elif command -v wpctl >/dev/null 2>&1 && command -v pw-cli >/dev/null 2>&1; then
   WATCHER_PID=\$!
 fi
 
-"\$DIR/granola" --ozone-platform-hint=auto "\$@" &
+# Wayland does not let an app place its own windows, so GNOME centers Granola's
+# meeting indicator and ignores Granola's own docking and dragging. On a Wayland
+# session with XWayland, run Granola as an X11 client so the indicator docks to
+# the screen edge and can be dragged. GRANOLA_OZONE_PLATFORM=wayland keeps
+# native Wayland (the indicator stays centered); GRANOLA_OZONE_PLATFORM=x11
+# forces X11.
+case "\${GRANOLA_OZONE_PLATFORM:-}" in
+  x11|wayland) OZONE="--ozone-platform=\$GRANOLA_OZONE_PLATFORM" ;;
+  *) if [[ -n "\${WAYLAND_DISPLAY:-}" && -n "\${DISPLAY:-}" ]]; then
+       OZONE="--ozone-platform=x11"
+     else
+       OZONE="--ozone-platform-hint=auto"
+     fi ;;
+esac
+
+"\$DIR/granola" "\$OZONE" "\$@" &
 APP_PID=\$!
 
 cleanup() {
