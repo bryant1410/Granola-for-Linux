@@ -235,6 +235,58 @@ elif grep -qaF 'electron-click-drag-plugin' "$INSTALL_DIR/resources/app.asar"; t
 fi
 
 
+step "Making \"Open Granola when you log in\" work on Linux"
+
+# Electron's app.setLoginItemSettings() is a no-op on Linux and
+# getLoginItemSettings() always reports false, so the setting flips back off.
+# app-shim/main.js replaces both with an XDG autostart entry
+# (~/.config/autostart/granola.desktop), then loads Granola's own main script.
+#
+# To run it first, app.asar's package.json must point "main" at it. A file can
+# not grow in place inside an .asar, but the header can mark an entry as
+# "unpacked", which makes Electron read it from app.asar.unpacked. So the
+# modified package.json and the shim go there, and only the header (whose
+# length is free to change: file offsets are relative to its end) is rewritten.
+python3 - "$INSTALL_DIR/resources/app.asar" "$REPO_DIR/app-shim" <<'PYEOF'
+import json, pathlib, struct, sys
+asar, shim = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+unpacked = asar.with_name(asar.name + ".unpacked")
+data = asar.read_bytes()
+_, pickle_size, _, json_len = struct.unpack_from("<4I", data)
+header = json.loads(data[16:16 + json_len])
+body = data[8 + pickle_size:]
+files = header["files"]
+
+def read(name):
+    entry = files[name]
+    if entry.get("unpacked"):
+        return (unpacked / name).read_bytes()
+    start = int(entry["offset"])
+    return body[start:start + entry["size"]]
+
+pkg = json.loads(read("package.json"))
+main = pkg.get("granolaLinuxMain", pkg["main"])
+if main == "linux-shim.js":
+    sys.exit("package.json already points at linux-shim.js but does not record Granola's main")
+pkg["granolaLinuxMain"] = main
+pkg["main"] = "linux-shim.js"
+out = {
+    "package.json": json.dumps(pkg, indent=2).encode() + b"\n",
+    "linux-shim.js": (shim / "main.js").read_text().replace("'@GRANOLA_MAIN@'", json.dumps(main)).encode(),
+    "linux-autostart.js": (shim / "autostart.js").read_bytes(),
+}
+for name, content in out.items():
+    (unpacked / name).write_bytes(content)
+    files[name] = {"size": len(content), "unpacked": True}
+
+raw = json.dumps(header, separators=(",", ":")).encode()
+padded = raw + b"\0" * (-len(raw) % 4)
+pickle = struct.pack("<2I", 4 + len(padded), len(raw)) + padded
+asar.write_bytes(struct.pack("<2I", 4, len(pickle)) + pickle + body)
+print(f"    app.asar now starts linux-shim.js, then {main}")
+PYEOF
+
+
 step "Rebuilding better-sqlite3-multiple-ciphers for Linux"
 
 # Granola ships a *patched* fork of better-sqlite3-multiple-ciphers: it adds an
@@ -395,6 +447,25 @@ ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" 
     db.close();
   " || die "smoke test failed, the app would not start"
 info "encrypted database, updateHook and tables_used() all work"
+
+# Read the entry point and the autostart shim back through Electron's asar
+# loader, which is how the app will see them, and toggle the setting once in
+# a scratch config dir.
+ELECTRON_RUN_AS_NODE=1 XDG_CONFIG_HOME="$WORK/xdg" "$INSTALL_DIR/granola" -e "
+    const fs = require('fs');
+    const asar = '$INSTALL_DIR/resources/app.asar';
+    const pkg = JSON.parse(fs.readFileSync(asar + '/package.json', 'utf8'));
+    if (pkg.main !== 'linux-shim.js') throw new Error('package.json main is ' + pkg.main);
+    if (!fs.existsSync(asar + '/' + pkg.granolaLinuxMain)) throw new Error('missing ' + pkg.granolaLinuxMain);
+    if (!fs.readFileSync(asar + '/linux-shim.js', 'utf8').includes(JSON.stringify(pkg.granolaLinuxMain))) throw new Error('shim does not load Granola');
+    const app = {};
+    require(asar + '/linux-autostart.js').install(app);
+    app.setLoginItemSettings({ openAtLogin: true });
+    if (!app.getLoginItemSettings().openAtLogin) throw new Error('autostart entry not written');
+    app.setLoginItemSettings({ openAtLogin: false });
+    if (app.getLoginItemSettings().openAtLogin) throw new Error('autostart entry not removed');
+  " || die "the login-item shim is broken"
+info "app.asar starts the Linux shim, and the login item toggles an autostart entry"
 
 
 step "Checking the Chromium sandbox"
