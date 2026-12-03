@@ -1,0 +1,11 @@
+# Checks for a Granola update daily. See granola-update.service.
+[Unit]
+Description=Check for a Granola update daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

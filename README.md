@@ -60,9 +60,29 @@ Tested on:
 - "Open Granola when you log in" starts the AppImage file.
 - The Chromium sandbox stays on. On Ubuntu 23.10+ (user namespaces restricted) it cannot start, because an AppImage mounts at a new `/tmp/.mount_*` path each run and no path-based AppArmor profile fits. Use `granola-linux.sh` and its profile there rather than `--no-sandbox`, which would turn the sandbox off for an app that renders remote content.
 
+## Updates
+
+`./granola-update` checks Granola's macOS update feed (`https://api.granola.ai/v1/check-for-update/latest-mac.yml`, the one Granola's own updater reads). When it lists a newer version than the one installed, it downloads that release's `.zip`, checks it against the SHA-512 in the feed (and stops if it does not match), and runs `granola-linux.sh` on it. `granola-linux.sh` accepts that `.zip` as well as the `.dmg`. No sudo.
+
+- `./granola-update --check` only prints the installed and latest versions.
+- `./granola-update --appimage ~/Apps/Granola.AppImage` updates an AppImage from `make-appimage.sh` instead. It builds the new one next to it and renames it over the old file.
+- It does not touch a normal install while Granola is running, since the rebuild replaces the install folder. It says so (and sends a desktop notification) and exits; quit Granola and run it again.
+- Set `INSTALL_DIR=` as for `granola-linux.sh`. Running it again when up to date does nothing.
+
+To check daily, install the systemd user timer (off unless you do this):
+
+```sh
+mkdir -p ~/.config/systemd/user
+sed "s|@REPO_DIR@|$PWD|" systemd/granola-update.service > ~/.config/systemd/user/granola-update.service
+cp systemd/granola-update.timer ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now granola-update.timer
+```
+
+The service runs with systemd's `PATH`. If `node` comes from nvm or a similar tool, add an `Environment=PATH=...` line to the service (the file shows how). For an AppImage, add `--appimage <file>` to `ExecStart`. Logs: `journalctl --user -u granola-update`. Remove it with `systemctl --user disable --now granola-update.timer`.
+
 ## CI
 
-`.github/workflows/check.yml` runs on pushes and pull requests to `main`, daily, and on demand. It reads Granola's update feed, downloads that version's full `.dmg`, runs `granola-linux.sh` with its self-test and `make-appimage.sh`, plus `shellcheck` and the unit tests. The job name shows the Granola version. It uploads no artifacts and caches nothing, since the `.dmg` and the built app are Granola's code. A failed daily run opens (or comments on) one issue.
+`.github/workflows/check.yml` runs on pushes and pull requests to `main`, daily, and on demand. It reads Granola's update feed, downloads that version's full `.dmg`, runs `granola-linux.sh` with its self-test and `make-appimage.sh`, plus `shellcheck`, the unit tests, and `granola-update --check` against the feed. The job name shows the Granola version. It uploads no artifacts and caches nothing, since the `.dmg` and the built app are Granola's code. A failed daily run opens (or comments on) one issue.
 
 ## What works
 
@@ -80,7 +100,7 @@ Tested on:
 | ❌ | Apple Calendar (EventKit). Google and Microsoft calendars still work, since those run on the server. |
 | ⚠️ | Global hotkeys. On Linux Granola registers only Alt+Space (Quick Chat), and only when its server-side `quick_chat` flag is on. Not verified to fire, on X11 or Wayland. |
 | ❌ | Speaker detection through Granola's Chrome extension. The app has no Linux native-messaging host ("Native host not found" at startup); upstream [#5](https://github.com/tirtha4/Granola-for-Linux/pull/5) adds one. |
-| ❌ | Auto-update. Granola's updater only handles AppImages on Linux, so it does nothing. Download the newer full `.dmg` and run the script again. |
+| ✅ | Updates. Granola's own updater does nothing on Linux; `./granola-update` (or its optional daily timer) rebuilds from the newest release instead. See *Updates*. |
 
 ## Build it yourself
 
