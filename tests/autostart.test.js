@@ -51,3 +51,13 @@ test('Exec quoting escapes the reserved characters', () => {
   assert.equal(autostart.quoteExecArg('/home/me/granola.sh'), '/home/me/granola.sh');
   assert.equal(autostart.quoteExecArg('/a b/"$x`\\'), '"/a b/\\"\\$x\\`\\\\"');
 });
+
+test('an AppImage launcher is started directly, without the mount-path icon', () => {
+  const { env, execPath } = sandbox();
+  const app = {};
+  autostart.install(app, { env, execPath, launcher: '/home/me/Apps/Granola.AppImage' });
+  app.setLoginItemSettings({ openAtLogin: true });
+  const entry = fs.readFileSync(autostart.autostartFile(env), 'utf8');
+  assert.ok(entry.includes('Exec=/home/me/Apps/Granola.AppImage\n'), entry);
+  assert.ok(!entry.includes('Icon='), entry);
+});
