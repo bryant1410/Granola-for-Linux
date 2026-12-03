@@ -9,30 +9,59 @@
 //
 // A sign-in starts when the app opens Granola's auth URL in the browser
 // (shell.openExternal). It stays pending for 10 minutes, or until one
-// login-complete link uses it. On Linux deep links reach Granola only through
-// the 'second-instance' event (xdg-open starts a second process), so links are
-// filtered there. Any other web page or app that opens a granola://
-// login-complete link while no sign-in is pending is ignored.
+// login-complete link uses it. If the auth URL carried a sign_in_click_id, the
+// link must carry the same signInClickId.
+//
+// Deep links reach Granola's main process three ways, all guarded here:
+//   - process.argv at startup: no sign-in can be pending yet, so every
+//     login-complete argument is removed before Granola's main module loads
+//   - the 'second-instance' event (how xdg-open delivers links on Linux)
+//   - the 'open-url' event (macOS only, guarded anyway)
+// Granola's setAsDefaultProtocolClient only registers the scheme; links it
+// brings in arrive through the two events above.
+//
+// Any granola:/granola-dev: argument that looks like login-complete in some
+// other spelling (case, slashes, percent-encoding, extra path) is dropped
+// outright: only the canonical form can pass, and only with a pending sign-in.
 
 const AUTH_ORIGIN = 'https://api.granola.ai';
 const AUTH_PATH = '/v1/auth';
 const PENDING_MS = 10 * 60 * 1000;
-
-function isAuthUrl(url) {
-  return url.origin === AUTH_ORIGIN && url.pathname === AUTH_PATH;
-}
+const SCHEMES = ['granola:', 'granola-dev:'];
 
 function parse(str) {
   try { return new URL(str); } catch { return null; }
 }
 
-function isLoginComplete(url) {
-  return (url.protocol === 'granola:' || url.protocol === 'granola-dev:') && url.hostname === 'login-complete';
+function decodeAll(str) {
+  let s = str;
+  for (let i = 0; i < 5; i++) {
+    let next;
+    try { next = decodeURIComponent(s); } catch { break; }
+    if (next === s) break;
+    s = next;
+  }
+  return s;
 }
 
-// Granola reads the link's parameters from the query string.
-function signInClickId(url) {
-  return url.searchParams.get('signInClickId') || null;
+// True for anything Granola might read as a login-complete link, however it
+// is spelled: a granola:/granola-dev: scheme (any case, possibly
+// percent-encoded) whose host or path, slashes stripped, starts with
+// "login-complete".
+function looksLikeLoginComplete(str) {
+  const s = decodeAll(String(str)).trim().toLowerCase();
+  const scheme = SCHEMES.find((p) => s.startsWith(p));
+  if (!scheme) return false;
+  return s.slice(scheme.length).replace(/^[/\\]+/, '').startsWith('login-complete');
+}
+
+// The one spelling the guard lets through: granola://login-complete[/][?...]
+function canonicalLoginComplete(str) {
+  const url = parse(str);
+  if (!url || !SCHEMES.includes(url.protocol)) return null;
+  if (!String(str).startsWith(url.protocol + '//login-complete')) return null;
+  if (url.hostname !== 'login-complete' || !['', '/'].includes(url.pathname)) return null;
+  return url;
 }
 
 function createGuard({ now = Date.now, pendingMs = PENDING_MS, log = () => {} } = {}) {
@@ -47,23 +76,29 @@ function createGuard({ now = Date.now, pendingMs = PENDING_MS, log = () => {} } 
     // Called with every URL the app opens in the browser.
     noteExternalOpen(str) {
       const url = parse(str);
-      if (!url || !isAuthUrl(url)) return;
+      if (!url || url.origin !== AUTH_ORIGIN || url.pathname !== AUTH_PATH) return;
       prune();
       pending.push({ id: url.searchParams.get('sign_in_click_id') || null, at: now() });
       log('sign-in started, accepting login-complete for 10 minutes');
     },
 
-    // True if `str` is a login-complete link with no sign-in pending for it.
-    // A link that matches uses up its pending sign-in.
+    // True if `str` must not reach Granola: a login-complete link in a
+    // non-canonical spelling, or one with no pending sign-in for it. A link
+    // that passes uses up its pending sign-in.
     reject(str) {
-      const url = parse(str);
-      if (!url || !isLoginComplete(url)) return false;
+      if (!looksLikeLoginComplete(str)) return false;
+      const url = canonicalLoginComplete(str);
+      if (!url) {
+        log('ignored a login-complete link in a non-canonical form');
+        return true;
+      }
       prune();
-      const id = signInClickId(url);
-      // When both sides carry a sign-in click id, they must match.
-      const i = pending.findIndex((p) => p.id === null || id === null || p.id === id);
+      const id = url.searchParams.get('signInClickId') || null;
+      // A sign-in with an id needs that exact id; one without (the app never
+      // set it) takes any link.
+      const i = pending.findIndex((p) => p.id === null || p.id === id);
       if (i === -1) {
-        log('ignored a granola://login-complete link: no sign-in started from this app is pending');
+        log('ignored a granola://login-complete link: no sign-in started from this app is pending for it');
         return true;
       }
       pending.splice(i, 1);
@@ -74,12 +109,20 @@ function createGuard({ now = Date.now, pendingMs = PENDING_MS, log = () => {} } 
   };
 }
 
-// Hook the guard into Electron: record auth URLs the app opens, and strip
-// rejected login-complete links from a second instance's argv before
-// Granola's own 'second-instance' listener reads it.
+function stripArgv(argv, drop) {
+  for (let i = argv.length - 1; i >= 0; i--) {
+    if (drop(String(argv[i]))) argv.splice(i, 1);
+  }
+}
+
+// Hook the guard into Electron. Call it before Granola's main module loads.
 function install(electron, opts = {}) {
   const { app, shell } = electron;
   const guard = createGuard({ log: (m) => console.log('granola-linux: ' + m), ...opts });
+  const argv = opts.argv || process.argv;
+
+  // Cold start: nothing can be pending, so drop every login-complete argument.
+  stripArgv(argv, looksLikeLoginComplete);
 
   const openExternal = shell.openExternal.bind(shell);
   shell.openExternal = (url, ...rest) => {
@@ -87,13 +130,32 @@ function install(electron, opts = {}) {
     return openExternal(url, ...rest);
   };
 
-  app.prependListener('second-instance', (_event, argv) => {
-    if (!Array.isArray(argv)) return;
-    for (let i = argv.length - 1; i >= 0; i--) {
-      if (guard.reject(String(argv[i]))) argv.splice(i, 1);
-    }
+  // Runs before Granola's own listener and edits the argv it will read.
+  app.prependListener('second-instance', (_event, args) => {
+    if (Array.isArray(args)) stripArgv(args, (a) => guard.reject(a));
   });
+
+  // open-url passes the URL as a string, which a listener cannot edit, so
+  // wrap every open-url listener registered from here on (Granola's included).
+  const wrapped = new WeakMap();
+  const wrap = (fn) => {
+    if (!wrapped.has(fn)) {
+      wrapped.set(fn, function (event, url, ...rest) {
+        if (guard.reject(String(url))) { event?.preventDefault?.(); return undefined; }
+        return fn.call(this, event, url, ...rest);
+      });
+    }
+    return wrapped.get(fn);
+  };
+  for (const method of ['on', 'addListener', 'once', 'prependListener', 'prependOnceListener']) {
+    const orig = app[method].bind(app);
+    app[method] = (name, fn) => orig(name, name === 'open-url' && typeof fn === 'function' ? wrap(fn) : fn);
+  }
+  for (const method of ['off', 'removeListener']) {
+    const orig = app[method].bind(app);
+    app[method] = (name, fn) => orig(name, name === 'open-url' && wrapped.has(fn) ? wrapped.get(fn) : fn);
+  }
   return guard;
 }
 
-module.exports = { createGuard, install, PENDING_MS };
+module.exports = { createGuard, install, looksLikeLoginComplete, canonicalLoginComplete, PENDING_MS };

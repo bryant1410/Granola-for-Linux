@@ -4,14 +4,22 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const test = require('node:test');
 
-const { createGuard, install, PENDING_MS } = require('../app-shim/login-guard.js');
+const { createGuard, install, looksLikeLoginComplete, PENDING_MS } = require('../app-shim/login-guard.js');
 
 const AUTH = 'https://api.granola.ai/v1/auth?dev=false&platform=Windows&sign_in_click_id=abc&code_challenge=x';
+const AUTH_NO_ID = 'https://api.granola.ai/v1/auth?dev=false&platform=Windows&code_challenge=x';
 const DONE = 'granola://login-complete?code=c0de&signInClickId=abc';
 
 function clock() {
   let t = 1_000_000;
   return { now: () => t, advance: (ms) => { t += ms; } };
+}
+
+function fakeElectron() {
+  const app = new EventEmitter();
+  const opened = [];
+  const shell = { openExternal: async (url) => { opened.push(url); } };
+  return { app, shell, opened };
 }
 
 test('rejects login-complete when the app started no sign-in', () => {
@@ -42,11 +50,23 @@ test('expires a pending sign-in after 10 minutes', () => {
   assert.equal(g.reject(DONE), false);
 });
 
-test('a sign-in click id on both sides must match', () => {
+test('a sign-in with an id needs exactly that id: mismatched, missing or empty ids are rejected', () => {
   const g = createGuard();
   g.noteExternalOpen(AUTH);
   assert.equal(g.reject('granola://login-complete?code=c0de&signInClickId=other'), true);
+  assert.equal(g.reject('granola://login-complete?code=c0de'), true);
+  assert.equal(g.reject('granola://login-complete?code=c0de&signInClickId='), true);
+  assert.equal(g.reject('granola://login-complete?code=c0de&signInClickId=ABC'), true);
+  assert.equal(g.pendingCount, 1);
+  assert.equal(g.reject(DONE), false);
+});
+
+test('a sign-in without an id (the app never set one) takes any link', () => {
+  const g = createGuard();
+  g.noteExternalOpen(AUTH_NO_ID);
   assert.equal(g.reject('granola://login-complete?code=c0de'), false);
+  g.noteExternalOpen(AUTH_NO_ID);
+  assert.equal(g.reject('granola://login-complete?code=c0de&signInClickId=whatever'), false);
 });
 
 test('only Granola auth URLs start a sign-in', () => {
@@ -62,18 +82,55 @@ test('only Granola auth URLs start a sign-in', () => {
   assert.equal(g.reject(DONE), true);
 });
 
-test('leaves other links alone', () => {
+test('canonical spellings pass with a pending sign-in', () => {
+  for (const link of [DONE, 'granola://login-complete/?code=c0de&signInClickId=abc', 'granola-dev://login-complete?code=c0de&signInClickId=abc']) {
+    const g = createGuard();
+    g.noteExternalOpen(AUTH);
+    assert.equal(g.reject(link), false, link);
+  }
+});
+
+test('other spellings of login-complete are rejected even with a pending sign-in', () => {
+  const variants = [
+    'granola:login-complete?code=c0de&signInClickId=abc',
+    'granola:/login-complete?code=c0de&signInClickId=abc',
+    'granola:///login-complete?code=c0de&signInClickId=abc',
+    'GRANOLA://login-complete?code=c0de&signInClickId=abc',
+    'granola://LOGIN-COMPLETE?code=c0de&signInClickId=abc',
+    'Granola-Dev://Login-Complete?code=c0de&signInClickId=abc',
+    'granola://login%2Dcomplete?code=c0de&signInClickId=abc',
+    'granola%3A%2F%2Flogin-complete%3Fcode%3Dc0de%26signInClickId%3Dabc',
+    'granola://login-complete/extra?code=c0de&signInClickId=abc',
+    'granola://login-completed?code=c0de&signInClickId=abc',
+    ' granola://login-complete?code=c0de&signInClickId=abc',
+    'granola:\\\\login-complete?code=c0de&signInClickId=abc',
+  ];
+  for (const link of variants) {
+    assert.equal(looksLikeLoginComplete(link), true, link);
+    const g = createGuard();
+    g.noteExternalOpen(AUTH);
+    assert.equal(g.reject(link), true, link);
+    assert.equal(g.pendingCount, 1, link); // a rejected variant does not use up the sign-in
+  }
+});
+
+test('leaves other links and arguments alone', () => {
   const g = createGuard();
-  for (const url of ['granola://open?path=/x', 'granola://join-list?id=1', '--some-flag', '/usr/bin/granola', 'https://x.example/']) {
+  for (const url of ['granola://open?path=/x', 'granola://join-list?id=1', '--some-flag', '/usr/bin/granola', 'https://x.example/', 'https://x.example/?next=granola://login-complete']) {
     assert.equal(g.reject(url), false, url);
   }
 });
 
-test('install strips rejected links from second-instance argv before other listeners', async () => {
-  const app = new EventEmitter();
-  const opened = [];
-  const shell = { openExternal: async (url) => { opened.push(url); } };
-  install({ app, shell }, { log: () => {} });
+test('cold start: every login-complete argument is removed from process.argv', () => {
+  const { app, shell } = fakeElectron();
+  const argv = ['/opt/granola', '--ozone-platform-hint=auto', DONE, 'granola:login-complete?code=1', 'GRANOLA://LOGIN-COMPLETE', 'granola://open?path=/x'];
+  install({ app, shell }, { argv, log: () => {} });
+  assert.deepEqual(argv, ['/opt/granola', '--ozone-platform-hint=auto', 'granola://open?path=/x']);
+});
+
+test('second-instance: rejected links are stripped before Granola\'s listener reads argv', async () => {
+  const { app, shell, opened } = fakeElectron();
+  install({ app, shell }, { argv: [], log: () => {} });
 
   const seen = [];
   app.on('second-instance', (_e, argv) => seen.push([...argv]));
@@ -83,6 +140,33 @@ test('install strips rejected links from second-instance argv before other liste
 
   await shell.openExternal(AUTH);
   assert.deepEqual(opened, [AUTH]);
-  app.emit('second-instance', {}, ['/opt/granola', DONE]);
+  app.emit('second-instance', {}, ['/opt/granola', 'granola:login-complete?code=c0de&signInClickId=abc', DONE]);
   assert.deepEqual(seen.pop(), ['/opt/granola', DONE]);
+  app.emit('second-instance', {}, ['/opt/granola', DONE]);
+  assert.deepEqual(seen.pop(), ['/opt/granola']);
+});
+
+test('open-url: rejected links never reach Granola\'s listener', async () => {
+  const { app, shell } = fakeElectron();
+  install({ app, shell }, { argv: [], log: () => {} });
+
+  const seen = [];
+  const listener = (_e, url) => seen.push(url);
+  app.on('open-url', listener);
+  let prevented = 0;
+  const event = { preventDefault: () => { prevented++; } };
+
+  app.emit('open-url', event, DONE);
+  assert.deepEqual(seen, []);
+  assert.equal(prevented, 1);
+
+  app.emit('open-url', event, 'granola://open?path=/x');
+  await shell.openExternal(AUTH);
+  app.emit('open-url', event, 'granola://login-complete?code=c0de&signInClickId=other');
+  app.emit('open-url', event, DONE);
+  assert.deepEqual(seen, ['granola://open?path=/x', DONE]);
+
+  // removeListener finds the wrapped listener.
+  app.removeListener('open-url', listener);
+  assert.equal(app.listenerCount('open-url'), 0);
 });
