@@ -131,11 +131,66 @@ cp -r "$WORK/dmg/$RES/app.asar" "$WORK/dmg/$RES/app.asar.unpacked" \
 ICON_SRC="$INSTALL_DIR/resources/icons/mac-icon.png"
 [[ -f "$ICON_SRC" ]] || ICON_SRC="$INSTALL_DIR/resources/icons/icon.png"
 cp "$ICON_SRC" "$INSTALL_DIR/granola-icon.png"
-# The tray loads iconTemplate.png, a black macOS menu-bar template that
-# disappears on a dark panel. Show the app icon there instead.
-if [[ -f "$INSTALL_DIR/resources/icons/mac-icon.png" ]]; then
-  cp "$INSTALL_DIR/resources/icons/mac-icon.png" "$INSTALL_DIR/resources/icons/iconTemplate.png"
-fi
+# The tray loads iconTemplate.png. On macOS that is a "template" image the
+# menu bar recolours; Linux shows it as is, black. Chromium also picks the
+# @2x/@3x copies for the tray (the panel asks for 48 px), so all three are
+# turned white, keeping their alpha. White, not theme-dependent: GNOME's top
+# bar is dark in both light and dark mode, and the panel colour is not
+# something the app can query.
+python3 - "$INSTALL_DIR/resources/icons" <<'PYEOF'
+import pathlib, struct, sys, zlib
+
+def chunks(data):
+    pos = 8
+    while pos < len(data):
+        n, kind = struct.unpack_from(">I4s", data, pos)
+        yield kind, data[pos + 8:pos + 8 + n]
+        pos += 12 + n
+
+def decode(data):
+    ihdr = dict(chunks(data))[b"IHDR"]
+    w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", ihdr)
+    if (depth, ctype, interlace) != (8, 6, 0):
+        sys.exit(f"unexpected PNG format {depth}/{ctype}/{interlace}; Granola's tray icon changed")
+    raw = zlib.decompress(b"".join(c for k, c in chunks(data) if k == b"IDAT"))
+    stride, bpp, rows, prev = w * 4, 4, [], bytearray(w * 4)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], prev[i - bpp] if i >= bpp else 0
+            if f == 1: line[i] = (line[i] + a) & 255
+            elif f == 2: line[i] = (line[i] + b) & 255
+            elif f == 3: line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                p = a + b - c; pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line); prev = line
+    return w, h, rows
+
+def encode(w, h, rows):
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    raw = b"".join(b"\0" + bytes(r) for r in rows)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+icons = sorted(pathlib.Path(sys.argv[1]).glob("iconTemplate*.png"))
+if not icons:
+    sys.exit("no iconTemplate*.png; Granola's tray icon changed")
+for path in icons:
+    w, h, rows = decode(path.read_bytes())
+    alpha = [r[3::4] for r in rows]
+    for r in rows:
+        for i in range(0, len(r), 4):
+            r[i:i + 3] = bytes(255 - v for v in r[i:i + 3])
+    path.write_bytes(encode(w, h, rows))
+    # Read it back: same alpha, and every visible pixel is now light.
+    _, _, check = decode(path.read_bytes())
+    assert [r[3::4] for r in check] == alpha, path
+    assert all(min(r[i:i + 3]) >= 128 for r in check for i in range(0, len(r), 4) if r[i + 3]), path
+print(f"    tray icon turned white: {', '.join(p.name for p in icons)}")
+PYEOF
 "$SEVENZZ" e "$DMG" "Granola/Granola.app/Contents/Info.plist" -o"$WORK/appinfo" -y >/dev/null 2>&1 || true
 APP_VER="$(grep -A1 CFBundleShortVersionString "$WORK/appinfo/Info.plist" 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
 info "Granola ${APP_VER:-?} payload installed"
@@ -233,6 +288,58 @@ JSEOF
 elif grep -qaF 'electron-click-drag-plugin' "$INSTALL_DIR/resources/app.asar"; then
   printf '    \033[33mwarning: electron-click-drag-plugin changed layout; on Wayland, clicking the meeting indicator may quit Granola\033[0m\n'
 fi
+
+
+step "Making \"Open Granola when you log in\" work on Linux"
+
+# Electron's app.setLoginItemSettings() is a no-op on Linux and
+# getLoginItemSettings() always reports false, so the setting flips back off.
+# app-shim/main.js replaces both with an XDG autostart entry
+# (~/.config/autostart/granola.desktop), then loads Granola's own main script.
+#
+# To run it first, app.asar's package.json must point "main" at it. A file can
+# not grow in place inside an .asar, but the header can mark an entry as
+# "unpacked", which makes Electron read it from app.asar.unpacked. So the
+# modified package.json and the shim go there, and only the header (whose
+# length is free to change: file offsets are relative to its end) is rewritten.
+python3 - "$INSTALL_DIR/resources/app.asar" "$REPO_DIR/app-shim" <<'PYEOF'
+import json, pathlib, struct, sys
+asar, shim = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+unpacked = asar.with_name(asar.name + ".unpacked")
+data = asar.read_bytes()
+_, pickle_size, _, json_len = struct.unpack_from("<4I", data)
+header = json.loads(data[16:16 + json_len])
+body = data[8 + pickle_size:]
+files = header["files"]
+
+def read(name):
+    entry = files[name]
+    if entry.get("unpacked"):
+        return (unpacked / name).read_bytes()
+    start = int(entry["offset"])
+    return body[start:start + entry["size"]]
+
+pkg = json.loads(read("package.json"))
+main = pkg.get("granolaLinuxMain", pkg["main"])
+if main == "linux-shim.js":
+    sys.exit("package.json already points at linux-shim.js but does not record Granola's main")
+pkg["granolaLinuxMain"] = main
+pkg["main"] = "linux-shim.js"
+out = {
+    "package.json": json.dumps(pkg, indent=2).encode() + b"\n",
+    "linux-shim.js": (shim / "main.js").read_text().replace("'@GRANOLA_MAIN@'", json.dumps(main)).encode(),
+    "linux-autostart.js": (shim / "autostart.js").read_bytes(),
+}
+for name, content in out.items():
+    (unpacked / name).write_bytes(content)
+    files[name] = {"size": len(content), "unpacked": True}
+
+raw = json.dumps(header, separators=(",", ":")).encode()
+padded = raw + b"\0" * (-len(raw) % 4)
+pickle = struct.pack("<2I", 4 + len(padded), len(raw)) + padded
+asar.write_bytes(struct.pack("<2I", 4, len(pickle)) + pickle + body)
+print(f"    app.asar now starts linux-shim.js, then {main}")
+PYEOF
 
 
 step "Rebuilding better-sqlite3-multiple-ciphers for Linux"
@@ -395,6 +502,25 @@ ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" 
     db.close();
   " || die "smoke test failed, the app would not start"
 info "encrypted database, updateHook and tables_used() all work"
+
+# Read the entry point and the autostart shim back through Electron's asar
+# loader, which is how the app will see them, and toggle the setting once in
+# a scratch config dir.
+ELECTRON_RUN_AS_NODE=1 XDG_CONFIG_HOME="$WORK/xdg" "$INSTALL_DIR/granola" -e "
+    const fs = require('fs');
+    const asar = '$INSTALL_DIR/resources/app.asar';
+    const pkg = JSON.parse(fs.readFileSync(asar + '/package.json', 'utf8'));
+    if (pkg.main !== 'linux-shim.js') throw new Error('package.json main is ' + pkg.main);
+    if (!fs.existsSync(asar + '/' + pkg.granolaLinuxMain)) throw new Error('missing ' + pkg.granolaLinuxMain);
+    if (!fs.readFileSync(asar + '/linux-shim.js', 'utf8').includes(JSON.stringify(pkg.granolaLinuxMain))) throw new Error('shim does not load Granola');
+    const app = {};
+    require(asar + '/linux-autostart.js').install(app);
+    app.setLoginItemSettings({ openAtLogin: true });
+    if (!app.getLoginItemSettings().openAtLogin) throw new Error('autostart entry not written');
+    app.setLoginItemSettings({ openAtLogin: false });
+    if (app.getLoginItemSettings().openAtLogin) throw new Error('autostart entry not removed');
+  " || die "the login-item shim is broken"
+info "app.asar starts the Linux shim, and the login item toggles an autostart entry"
 
 
 step "Checking the Chromium sandbox"

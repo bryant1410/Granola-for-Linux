@@ -13,7 +13,8 @@
 - npm only installs build tools (node-gyp, node-addon-api) published at least 7 days ago, the idea of [#18](https://github.com/tirtha4/Granola-for-Linux/pull/18) using `--before` so it works on any npm.
 - The compiler search finds `g++-16` and later, and the desktop entry has a single main category, from [#2](https://github.com/tirtha4/Granola-for-Linux/pull/2).
 - Untested arm64 support: the script picks the arm64 Electron and 7-Zip builds, from [#10](https://github.com/tirtha4/Granola-for-Linux/pull/10), and turns the meeting indicator's drag addon (x64 only) into a no-op there, the idea of [#11](https://github.com/tirtha4/Granola-for-Linux/pull/11).
-- Granola's real app icon for the launcher and the tray instead of the black wordmark and macOS menu-bar template, from [#8](https://github.com/tirtha4/Granola-for-Linux/pull/8).
+- Granola's real app icon for the launcher instead of the black wordmark, from [#8](https://github.com/tirtha4/Granola-for-Linux/pull/8), and a white tray icon (Granola's macOS menu-bar template, inverted at build time) so it shows on dark panels.
+- "Open Granola when you log in" works: Electron's login-item API does nothing on Linux, so a small entry-point shim backs it with `~/.config/autostart/granola.desktop`.
 
 [Granola](https://www.granola.ai) only ships for macOS and Windows. It is an Electron app though, so the macOS `.dmg` already holds all of the app's JavaScript, which runs anywhere. It is just attached to a macOS runtime. This repo swaps in the Linux runtime and fixes what breaks. You get a real Linux app. No Wine, no VM, no emulation.
 
@@ -53,6 +54,8 @@ Tested on:
 | ✅ | Sign-in with Google, Microsoft, or SSO |
 | ✅ | Encrypted local database that survives restarts |
 | ✅ | Microphone recording |
+| ✅ | Open Granola when you log in. The setting writes or removes `~/.config/autostart/granola.desktop`. On a fresh install Granola turns it on at first launch, as on macOS and Windows. |
+| ✅ | Closing the window hides Granola to the tray icon (GNOME needs the AppIndicator extension, which Ubuntu enables by default). Quit from the tray menu. |
 | ⚠️ | System audio capture through Chromium's output loopback, so the other side of a call is transcribed too. Tested by the author of [#19](https://github.com/tirtha4/Granola-for-Linux/pull/19) on Electron 44; not yet verified with Granola 7.821. |
 | ⚠️ | Meeting indicator. On Wayland the script stops its drag addon from calling Xlib, which used to quit the app on click. The indicator cannot be dragged there; on X11 it can. |
 | ❌ | Apple Calendar (EventKit). Google and Microsoft calendars still work, since those run on the server. |
@@ -70,7 +73,7 @@ If you would rather not run the script, the conversion takes six steps:
 5. Patch `app.asar`: make the platform string report `Windows` (Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this) and switch the Linux display-media fallback from a silent fake loopback source to Chromium's real `loopback` capture.
 6. Rebuild `better-sqlite3-multiple-ciphers` for Linux using g++ 11 or newer. Granola's version adds an `updateHook()` that no public build has. Granola 7.452 ships the C++ source inside `app.asar.unpacked`. Granola 7.821 and later ship only the macOS binary, so the script builds the npm release with `patches/better-sqlite3-multiple-ciphers-<version>.patch`. The patch adds `updateHook()` and turns on `SQLITE_ENABLE_BYTECODE_VTAB` (Granola's query cache calls `tables_used()`). The 12.x patch (Granola 7.821) also makes the code build against V8 15 in Electron 45; 13.x (Granola 7.891) is a Node-API addon and needs no such fix, but needs `node-addon-api` and a forced build so its bundled prebuilts are not used.
 
-Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
+The script also points `app.asar`'s entry point at `app-shim/main.js`, which backs Electron's login-item API with an XDG autostart entry before it loads Granola (`node --test tests/*.test.js` tests it). Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
 
 ## Notes
 
