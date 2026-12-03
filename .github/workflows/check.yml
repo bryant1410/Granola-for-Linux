@@ -1,0 +1,108 @@
+# Builds the latest Granola release with granola-linux.sh and make-appimage.sh
+# and runs their self-tests. Granola's code belongs to Granola: this workflow
+# uploads no artifacts and caches no .dmg or built app. The job log is the
+# only output.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * *"   # daily, to catch a new Granola release that breaks the build
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    name: Read Granola's latest version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.feed.outputs.version }}
+    steps:
+      - id: feed
+        run: |
+          version="$(curl -fsSL --retry 3 https://api.granola.ai/v1/check-for-update/latest-mac.yml \
+            | sed -n 's/^version:[[:space:]]*//p' | tr -d "\"' \r" | head -1)"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "unexpected version '$version' in the feed"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Latest Granola: $version"
+
+  build:
+    name: Build Granola ${{ needs.version.outputs.version }}
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GRANOLA_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Lint the scripts
+        run: |
+          bash -n granola-linux.sh make-appimage.sh uninstall.sh
+          shellcheck -S warning granola-linux.sh make-appimage.sh uninstall.sh
+
+      - name: Unit tests
+        run: node --test tests/*.test.js
+
+      - name: Download the full .dmg
+        run: |
+          url="https://api.granola.ai/v1/download-latest?full_dmg=true"
+          final="$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' "$url")"
+          echo "$final"
+          # The feed and the download endpoint must agree, or the job name lies.
+          [[ "$final" == */"$GRANOLA_VERSION"/*.dmg ]] \
+            || { echo "download-latest serves $final, not $GRANOLA_VERSION"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/dmg"
+          curl -fL --retry 3 --no-progress-meter -o "$RUNNER_TEMP/dmg/Granola.dmg" "$final"
+
+      - name: Build and self-test (granola-linux.sh)
+        run: |
+          INSTALL_DIR="$RUNNER_TEMP/granola" DESKTOP_FILE="$RUNNER_TEMP/granola.desktop" \
+            ./granola-linux.sh "$RUNNER_TEMP/dmg/Granola.dmg"
+
+      - name: Build the AppImage (make-appimage.sh)
+        run: |
+          ./make-appimage.sh "$RUNNER_TEMP/dmg/Granola.dmg" "$RUNNER_TEMP/Granola.AppImage"
+          test -s "$RUNNER_TEMP/Granola.AppImage"
+
+  # A scheduled run that fails means a new Granola release broke the build.
+  # Open one issue for it (or comment on the open one). Needs only issues: write.
+  report:
+    name: Open an issue for a failed daily run
+    needs: [version, build]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      GRANOLA_VERSION: ${{ needs.version.outputs.version }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          title="Daily build check failed"
+          body="The daily check failed for Granola ${GRANOLA_VERSION:-unknown}: $RUN_URL"
+          number="$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number')"
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
