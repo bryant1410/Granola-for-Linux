@@ -13,6 +13,7 @@
 - npm only installs build tools (node-gyp, node-addon-api) published at least 7 days ago, the idea of [#18](https://github.com/tirtha4/Granola-for-Linux/pull/18) using `--before` so it works on any npm.
 - The compiler search finds `g++-16` and later, and the desktop entry has a single main category, from [#2](https://github.com/tirtha4/Granola-for-Linux/pull/2).
 - Untested arm64 support: the script picks the arm64 Electron and 7-Zip builds, from [#10](https://github.com/tirtha4/Granola-for-Linux/pull/10), and turns the meeting indicator's drag addon (x64 only) into a no-op there, the idea of [#11](https://github.com/tirtha4/Granola-for-Linux/pull/11).
+- Granola's real app icon for the launcher and the tray instead of the black wordmark and macOS menu-bar template, from [#8](https://github.com/tirtha4/Granola-for-Linux/pull/8).
 
 [Granola](https://www.granola.ai) only ships for macOS and Windows. It is an Electron app though, so the macOS `.dmg` already holds all of the app's JavaScript, which runs anywhere. It is just attached to a macOS runtime. This repo swaps in the Linux runtime and fixes what breaks. You get a real Linux app. No Wine, no VM, no emulation.
 
