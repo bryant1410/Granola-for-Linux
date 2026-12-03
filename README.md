@@ -37,7 +37,7 @@ This is vdemonchy's fork of [tirtha4/Granola-for-Linux](https://github.com/tirth
 4. On Ubuntu 23.10 or newer (anywhere `kernel.apparmor_restrict_unprivileged_userns` is `1`), install the AppArmor profile once. The script prints this command if the profile is missing: `sudo install -m 644 apparmor/granola /etc/apparmor.d/granola && sudo apparmor_parser -r /etc/apparmor.d/granola`
 5. Open Granola from your app menu and sign in
 
-That is it. The script installs to `~/Applications/granola`, adds a desktop entry, registers the `granola://` sign-in handler, and tests the build before it tells you it worked. Run `./uninstall.sh` to undo it.
+That is it. The script installs to `~/Applications/granola`, adds a desktop entry, registers the `granola://` sign-in handler and the Chrome extension's native messaging host, and tests the build before it tells you it worked. Run `./uninstall.sh` to undo it.
 
 Set `INSTALL_DIR=` to install somewhere else. You need x86-64 or arm64 (arm64 is untested) and g++ 11 or newer.
 
@@ -99,7 +99,7 @@ The service runs with systemd's `PATH`. If `node` comes from nvm or a similar to
 | ⚠️ | Meeting indicator. On Wayland the script stops its drag addon from calling Xlib, which used to quit the app on click. The indicator cannot be dragged there; on X11 it can (x64 only: Granola ships no arm64 build of the drag addon). |
 | ❌ | Apple Calendar (EventKit). Google and Microsoft calendars still work, since those run on the server. |
 | ⚠️ | Global hotkeys. On Linux Granola registers only Alt+Space (Quick Chat), and only when its server-side `quick_chat` flag is on. Not verified to fire, on X11 or Wayland. |
-| ❌ | Speaker detection through Granola's Chrome extension. The app has no Linux native-messaging host ("Native host not found" at startup); upstream [#5](https://github.com/tirtha4/Granola-for-Linux/pull/5) adds one. |
+| ⚠️ | Speaker detection through Granola's Chrome extension. Granola ships its native messaging host (`com.granola.app`) only for macOS and Windows, so it logged "Native host not found" and never opened its extension socket. The script installs a small relay in its place (`native-host/`, run by Granola's own Electron binary; ported from upstream [#5](https://github.com/tirtha4/Granola-for-Linux/pull/5)) and registers it for Chrome, Chromium, Brave, Edge and Vivaldi profiles in `~/.config`, allowing only Granola's published extension. Snap and Flatpak browsers are not covered, nor is the AppImage. With Granola 7.891.3 the app opens its socket and answers through the relay; speaker labels in a real Google Meet call are not yet verified. |
 | ✅ | Updates. Granola's own updater does nothing on Linux; `./granola-update` (or its optional daily timer) rebuilds from the newest release instead. See *Updates*. |
 
 ## Build it yourself

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Native messaging host for Granola's Chrome extension (com.granola.app),
+# installed by granola-linux.sh at <install>/resources/native-host/. Chrome
+# starts this file. It runs bridge.js next to it with Granola's own Electron
+# binary in Node mode, so no system Node is needed and nothing from PATH runs.
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec env ELECTRON_RUN_AS_NODE=1 "$DIR/../../granola" "$DIR/bridge.js" "$@"
