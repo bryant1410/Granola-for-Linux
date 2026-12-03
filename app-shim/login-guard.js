@@ -20,9 +20,11 @@
 // Granola's setAsDefaultProtocolClient only registers the scheme; links it
 // brings in arrive through the two events above.
 //
-// Any granola:/granola-dev: argument that looks like login-complete in some
-// other spelling (case, slashes, percent-encoding, extra path) is dropped
-// outright: only the canonical form can pass, and only with a pending sign-in.
+// Any granola:/granola-dev: URL whose parsed host or path (after
+// percent-decoding) contains "login-complete", that carries userinfo or a
+// port, or that does not parse, is dropped outright unless it is the
+// canonical form; only the canonical form can pass, and only with a pending
+// sign-in.
 
 const AUTH_ORIGIN = 'https://api.granola.ai';
 const AUTH_PATH = '/v1/auth';
@@ -44,22 +46,42 @@ function decodeAll(str) {
   return s;
 }
 
-// True for anything Granola might read as a login-complete link, however it
-// is spelled: a granola:/granola-dev: scheme (any case, possibly
-// percent-encoded) whose host or path, slashes stripped, starts with
-// "login-complete".
-function looksLikeLoginComplete(str) {
-  const s = decodeAll(String(str)).trim().toLowerCase();
-  const scheme = SCHEMES.find((p) => s.startsWith(p));
-  if (!scheme) return false;
-  return s.slice(scheme.length).replace(/^[/\\]+/, '').startsWith('login-complete');
+// Sorts a command-line argument or URL into:
+//   'other'      not a granola:/granola-dev: URL, or one with nothing to do
+//                with login-complete: left alone
+//   'canonical'  exactly granola://login-complete[/][?...]: passes only with a
+//                pending sign-in
+//   'suspect'    anything else in those schemes that Granola might read as
+//                login-complete, or that cannot be classified: always dropped
+// Classification parses the URL the way Granola does (new URL()), after
+// percent-decoding, so userinfo, ports, look-alike hosts and encoded letters
+// cannot hide a login-complete host from the guard.
+function classify(str) {
+  const raw = String(str);
+  const decoded = decodeAll(raw).trim();
+  const lower = decoded.toLowerCase();
+  if (!SCHEMES.some((p) => lower.startsWith(p))) return 'other';
+  const url = parse(decoded);
+  if (!url) return 'suspect';
+  // Granola's own links never carry userinfo or a port.
+  if (url.username || url.password || url.port) return 'suspect';
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.toLowerCase();
+  if (!host.includes('login-complete') && !path.includes('login-complete')) return 'other';
+  return canonicalLoginComplete(raw) ? 'canonical' : 'suspect';
 }
 
-// The one spelling the guard lets through: granola://login-complete[/][?...]
+function looksLikeLoginComplete(str) {
+  return classify(str) !== 'other';
+}
+
+// The one spelling the guard lets through: granola://login-complete[/][?...],
+// with no userinfo or port, as the browser hands it over.
 function canonicalLoginComplete(str) {
   const url = parse(str);
   if (!url || !SCHEMES.includes(url.protocol)) return null;
   if (!String(str).startsWith(url.protocol + '//login-complete')) return null;
+  if (url.username || url.password || url.port) return null;
   if (url.hostname !== 'login-complete' || !['', '/'].includes(url.pathname)) return null;
   return url;
 }
@@ -86,12 +108,13 @@ function createGuard({ now = Date.now, pendingMs = PENDING_MS, log = () => {} } 
     // non-canonical spelling, or one with no pending sign-in for it. A link
     // that passes uses up its pending sign-in.
     reject(str) {
-      if (!looksLikeLoginComplete(str)) return false;
-      const url = canonicalLoginComplete(str);
-      if (!url) {
-        log('ignored a login-complete link in a non-canonical form');
+      const kind = classify(str);
+      if (kind === 'other') return false;
+      if (kind === 'suspect') {
+        log('ignored a granola: link that is not a canonical login-complete link but could be read as one');
         return true;
       }
+      const url = canonicalLoginComplete(str);
       prune();
       const id = url.searchParams.get('signInClickId') || null;
       // A sign-in with an id needs that exact id; one without (the app never
@@ -158,4 +181,4 @@ function install(electron, opts = {}) {
   return guard;
 }
 
-module.exports = { createGuard, install, looksLikeLoginComplete, canonicalLoginComplete, PENDING_MS };
+module.exports = { createGuard, install, classify, looksLikeLoginComplete, canonicalLoginComplete, PENDING_MS };

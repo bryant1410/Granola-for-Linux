@@ -104,6 +104,13 @@ test('other spellings of login-complete are rejected even with a pending sign-in
     'granola://login-completed?code=c0de&signInClickId=abc',
     ' granola://login-complete?code=c0de&signInClickId=abc',
     'granola:\\\\login-complete?code=c0de&signInClickId=abc',
+    'granola://user@login-complete?code=c0de&signInClickId=abc',
+    'granola://user:pw@login-complete?code=c0de&signInClickId=abc',
+    'granola://login-complete:8080?code=c0de&signInClickId=abc',
+    'granola://x.login-complete?code=c0de&signInClickId=abc',
+    'granola://%6Cogin-complete?code=c0de&signInClickId=abc',
+    'granola://%6cogin-complete?code=c0de&signInClickId=abc',
+    'granola://open/login-complete?code=c0de&signInClickId=abc',
   ];
   for (const link of variants) {
     assert.equal(looksLikeLoginComplete(link), true, link);
@@ -112,6 +119,15 @@ test('other spellings of login-complete are rejected even with a pending sign-in
     assert.equal(g.reject(link), true, link);
     assert.equal(g.pendingCount, 1, link); // a rejected variant does not use up the sign-in
   }
+});
+
+test('drops granola: links that do not parse or carry userinfo or a port', () => {
+  const g = createGuard();
+  g.noteExternalOpen(AUTH);
+  for (const link of ['granola://[', 'granola-dev://[', 'GRANOLA://user@open?path=/x', 'granola://open:443?path=/x']) {
+    assert.equal(g.reject(link), true, link);
+  }
+  assert.equal(g.pendingCount, 1);
 });
 
 test('leaves other links and arguments alone', () => {
@@ -123,7 +139,7 @@ test('leaves other links and arguments alone', () => {
 
 test('cold start: every login-complete argument is removed from process.argv', () => {
   const { app, shell } = fakeElectron();
-  const argv = ['/opt/granola', '--ozone-platform-hint=auto', DONE, 'granola:login-complete?code=1', 'GRANOLA://LOGIN-COMPLETE', 'granola://open?path=/x'];
+  const argv = ['/opt/granola', '--ozone-platform-hint=auto', DONE, 'granola:login-complete?code=1', 'GRANOLA://LOGIN-COMPLETE', 'granola://user@login-complete?code=1', 'granola://%6Cogin-complete', 'granola://[', 'granola://open?path=/x'];
   install({ app, shell }, { argv, log: () => {} });
   assert.deepEqual(argv, ['/opt/granola', '--ozone-platform-hint=auto', 'granola://open?path=/x']);
 });
