@@ -53,21 +53,32 @@ function decodeAll(str) {
 //                pending sign-in
 //   'suspect'    anything else in those schemes that Granola might read as
 //                login-complete, or that cannot be classified: always dropped
-// Classification parses the URL the way Granola does (new URL()), after
-// percent-decoding, so userinfo, ports, look-alike hosts and encoded letters
-// cannot hide a login-complete host from the guard.
+// Granola parses the raw string with new URL(), so that view decides what
+// Granola sees. The percent-decoded string is parsed too, so an encoded
+// spelling cannot hide login-complete either. The link is suspect if either
+// view fails to parse, carries userinfo or a port, or the two views disagree
+// on the host, or if the raw authority holds '@' or '%'. Among the rest, one
+// that mentions login-complete in either view's host or path must be the
+// canonical raw form.
 function classify(str) {
   const raw = String(str);
-  const decoded = decodeAll(raw).trim();
-  const lower = decoded.toLowerCase();
-  if (!SCHEMES.some((p) => lower.startsWith(p))) return 'other';
-  const url = parse(decoded);
-  if (!url) return 'suspect';
-  // Granola's own links never carry userinfo or a port.
-  if (url.username || url.password || url.port) return 'suspect';
-  const host = url.hostname.toLowerCase();
-  const path = url.pathname.toLowerCase();
-  if (!host.includes('login-complete') && !path.includes('login-complete')) return 'other';
+  const decoded = decodeAll(raw);
+  const isGranola = (s) => SCHEMES.some((p) => s.trim().toLowerCase().startsWith(p));
+  if (!isGranola(raw) && !isGranola(decoded)) return 'other';
+
+  const views = [parse(raw), parse(decoded)];
+  if (views.some((u) => !u || !SCHEMES.includes(u.protocol))) return 'suspect';
+  if (views.some((u) => u.username || u.password || u.port)) return 'suspect';
+  const [rawUrl, decUrl] = views;
+  if (rawUrl.hostname.toLowerCase() !== decUrl.hostname.toLowerCase()) return 'suspect';
+
+  // The authority as written: after "scheme://", up to the first / \ ? or #.
+  const rest = raw.trim().slice(rawUrl.protocol.length);
+  if (/^[/\\]{2}/.test(rest) && /[@%]/.test(rest.slice(2).split(/[/\\?#]/)[0])) return 'suspect';
+
+  const mentions = views.some((u) =>
+    u.hostname.toLowerCase().includes('login-complete') || u.pathname.toLowerCase().includes('login-complete'));
+  if (!mentions) return 'other';
   return canonicalLoginComplete(raw) ? 'canonical' : 'suspect';
 }
 

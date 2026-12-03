@@ -121,6 +121,29 @@ test('other spellings of login-complete are rejected even with a pending sign-in
   }
 });
 
+test('raw and decoded views: links Granola parses differently from their decoded form are dropped', () => {
+  for (const link of [
+    'granola://login-complete%40evil?code=c0de&signInClickId=abc',   // raw host login-complete%40evil, decoded host evil
+    'granola://a%2F@login-complete?code=c0de&signInClickId=abc',     // raw userinfo a%2F, host login-complete
+    'granola://evil%40login-complete?code=c0de&signInClickId=abc',
+    'granola://login%2Dcomplete@x?code=c0de&signInClickId=abc',
+    'granola://login-complete%3A8080?code=c0de&signInClickId=abc',
+    'granola://login-complete%2F..%2Fx?code=c0de&signInClickId=abc',
+    'granola://op%65n?path=/x',                                     // hosts differ: not classifiable with confidence
+  ]) {
+    const g = createGuard();
+    g.noteExternalOpen(AUTH);
+    assert.equal(g.reject(link), true, link);
+    assert.equal(g.pendingCount, 1, link);
+  }
+});
+
+test('a canonical link may percent-encode its query', () => {
+  const g = createGuard();
+  g.noteExternalOpen(AUTH);
+  assert.equal(g.reject('granola://login-complete?code=a%2Fb%40c&signInClickId=abc'), false);
+});
+
 test('drops granola: links that do not parse or carry userinfo or a port', () => {
   const g = createGuard();
   g.noteExternalOpen(AUTH);
