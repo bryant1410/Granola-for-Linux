@@ -226,9 +226,10 @@ if [[ -d "$BS3/src" ]]; then
   cp -r "$BS3" "$WORK/bs3"
   cp "$WORK/package/binding.gyp" "$WORK/bs3/"
 else
-  # Newer builds (7.821) ship only the macOS binary. Build the npm release with
-  # a patch that adds updateHook() (the fork's only native change) and adapts
-  # the code to the V8 15 API in Electron 45. Granola's own lib/ stays in place.
+  # Newer builds (7.821+) ship only the macOS binary. Build the npm release with
+  # a patch that adds updateHook() (the fork's only native change); the 12.x
+  # patch also adapts the code to the V8 15 API in Electron 45. Granola's own
+  # lib/ stays in place.
   PATCH="$REPO_DIR/patches/better-sqlite3-multiple-ciphers-$BS3_VER.patch"
   [[ -f "$PATCH" ]] || die "Granola ships no source for better-sqlite3-multiple-ciphers v$BS3_VER and patches/ has no patch for that version"
   info "building npm v$BS3_VER + $(basename "$PATCH") (Granola ships no source)"
@@ -240,10 +241,20 @@ else
   patch -d "$WORK/bs3" -p1 --forward --quiet < "$PATCH" || die "could not apply $(basename "$PATCH")"
 fi
 
+# 13.x (Granola 7.891) is a Node-API addon: binding.gyp needs node-addon-api's
+# headers, and it skips the native build when the package ships a prebuilt
+# binary for the host. Prebuilts lack updateHook, so delete them and force the
+# build.
+rm -rf "$WORK/bs3/prebuilds"
+if grep -q node-addon-api "$WORK/bs3/binding.gyp"; then
+  ( cd "$WORK/bs3" && npm install --omit=dev --ignore-scripts --no-audit --no-fund \
+      --no-package-lock --silent >/dev/null ) || die "could not install node-addon-api from npm"
+fi
+
 # Use npm exec, not npx: pnpm's npx shim mis-parses "node-gyp rebuild" and fails with
 # "You forgot to tell me what to run when the files changes!"
 ( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npm exec --yes node-gyp -- rebuild --release \
-    --runtime=electron --target="$EL_VER" --arch=x64 \
+    --runtime=electron --target="$EL_VER" --arch=x64 --force_build=1 \
     --dist-url=https://electronjs.org/headers ) >"$WORK/build.log" 2>&1 \
   || { tail -30 "$WORK/build.log"; die "native build failed (full log: $WORK/build.log)"; }
 
@@ -333,7 +344,10 @@ ELECTRON_RUN_AS_NODE=1 NODE_PATH="$INSTALL_DIR/resources/app.asar/node_modules" 
     db.pragma(\"key='smoketest'\");
     db.exec('CREATE TABLE t(a)');
     let fired = false;
-    db.updateHook(() => { fired = true; });
+    // Granola reads the table name from the third argument.
+    db.updateHook((op, dbName, table, rowid) => {
+      fired = op === 'insert' && dbName === 'main' && table === 't' && rowid === 1;
+    });
     db.prepare('INSERT INTO t VALUES (1)').run();
     if (db.prepare('SELECT count(*) c FROM t').get().c !== 1) throw new Error('insert failed');
     if (!fired) throw new Error('updateHook did not fire');

@@ -1,8 +1,9 @@
 # Granola on Linux
 
-> This fork of [tirtha4/Granola-for-Linux](https://github.com/tirtha4/Granola-for-Linux) gathers fixes for current Granola releases (7.821, Electron 45) and current distros while they wait upstream. On top of upstream it has:
+> This fork of [tirtha4/Granola-for-Linux](https://github.com/tirtha4/Granola-for-Linux) gathers fixes for current Granola releases (7.891, Electron 45) and current distros while they wait upstream. On top of upstream it has:
 >
 > - Support for Granola 7.749+, which no longer ships the source of its SQLite fork. The script builds the npm release with a patch, like upstream [#22](https://github.com/tirtha4/Granola-for-Linux/pull/22).
+- Support for Granola 7.891, whose SQLite fork moved to better-sqlite3-multiple-ciphers 13.x (Node-API), from [#23](https://github.com/tirtha4/Granola-for-Linux/pull/23) without its automatic updater.
 > - A clear error for Granola's stub installer, with the link to the full `.dmg`, like [#14](https://github.com/tirtha4/Granola-for-Linux/pull/14).
 > - The Electron binary renamed so Granola runs as a packaged app, like [#16](https://github.com/tirtha4/Granola-for-Linux/pull/16).
 > - An AppArmor profile for Ubuntu 23.10+, like [#15](https://github.com/tirtha4/Granola-for-Linux/pull/15).
@@ -38,6 +39,7 @@ Tested on:
 | Pop!\_OS (Ubuntu 20.04 base, glibc 2.32) | 7.452.1 | 42.7.0 |
 | Arch (Omarchy, glibc 2.42, gcc 16) | 7.522.2 | 42.7.0 |
 | Ubuntu 26.04 (glibc 2.43, gcc 15) | 7.821.0 | 45.2.3 |
+| Ubuntu 26.10 (glibc 2.44, gcc 15) | 7.891.3 | 45.5.0 |
 
 ## What works
 
@@ -62,7 +64,7 @@ If you would rather not run the script, the conversion takes six steps:
 3. Unzip the Linux runtime into your install folder and delete `resources/default_app.asar`.
 4. Copy `app.asar`, `app.asar.unpacked`, and `icons/` from the bundle into the runtime's `resources/`. Skip every Mac binary, since they all sit behind `darwin` checks.
 5. Patch `app.asar`: make the platform string report `Windows` (Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this) and switch the Linux display-media fallback from a silent fake loopback source to Chromium's real `loopback` capture.
-6. Rebuild `better-sqlite3-multiple-ciphers` for Linux using g++ 11 or newer. Granola's version adds an `updateHook()` that no public build has. Granola 7.452 ships the C++ source inside `app.asar.unpacked`. Granola 7.821 ships only the macOS binary, so the script builds the npm release with `patches/better-sqlite3-multiple-ciphers-<version>.patch`. The patch adds `updateHook()`, turns on `SQLITE_ENABLE_BYTECODE_VTAB` (Granola's query cache calls `tables_used()`), and makes the code build against V8 15 in Electron 45.
+6. Rebuild `better-sqlite3-multiple-ciphers` for Linux using g++ 11 or newer. Granola's version adds an `updateHook()` that no public build has. Granola 7.452 ships the C++ source inside `app.asar.unpacked`. Granola 7.821 and later ship only the macOS binary, so the script builds the npm release with `patches/better-sqlite3-multiple-ciphers-<version>.patch`. The patch adds `updateHook()` and turns on `SQLITE_ENABLE_BYTECODE_VTAB` (Granola's query cache calls `tables_used()`). The 12.x patch (Granola 7.821) also makes the code build against V8 15 in Electron 45; 13.x (Granola 7.891) is a Node-API addon and needs no such fix, but needs `node-addon-api` and a forced build so its bundled prebuilts are not used.
 
 Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
 
