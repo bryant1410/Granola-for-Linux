@@ -241,6 +241,13 @@ else
   patch -d "$WORK/bs3" -p1 --forward --quiet < "$PATCH" || die "could not apply $(basename "$PATCH")"
 fi
 
+# Supply-chain guard for the packages npm resolves by range (node-gyp,
+# node-addon-api): only take versions published at least 7 days ago, so a
+# freshly hijacked release is not pulled in. --before works on every npm, unlike
+# --min-release-age (npm 11.10+). The better-sqlite3 version itself is pinned
+# by Granola's bundle, so it is fetched as is.
+NPM_BEFORE="$(date -u -d '7 days ago' +%Y-%m-%d)"
+
 # 13.x (Granola 7.891) is a Node-API addon: binding.gyp needs node-addon-api's
 # headers, and it skips the native build when the package ships a prebuilt
 # binary for the host. Prebuilts lack updateHook, so delete them and force the
@@ -248,12 +255,12 @@ fi
 rm -rf "$WORK/bs3/prebuilds"
 if grep -q node-addon-api "$WORK/bs3/binding.gyp"; then
   ( cd "$WORK/bs3" && npm install --omit=dev --ignore-scripts --no-audit --no-fund \
-      --no-package-lock --silent >/dev/null ) || die "could not install node-addon-api from npm"
+      --no-package-lock --before="$NPM_BEFORE" --silent >/dev/null ) || die "could not install node-addon-api from npm"
 fi
 
 # Use npm exec, not npx: pnpm's npx shim mis-parses "node-gyp rebuild" and fails with
 # "You forgot to tell me what to run when the files changes!"
-( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npm exec --yes node-gyp -- rebuild --release \
+( cd "$WORK/bs3" && CC="$CC" CXX="$CXX" npm exec --yes --before="$NPM_BEFORE" node-gyp -- rebuild --release \
     --runtime=electron --target="$EL_VER" --arch=x64 --force_build=1 \
     --dist-url=https://electronjs.org/headers ) >"$WORK/build.log" 2>&1 \
   || { tail -30 "$WORK/build.log"; die "native build failed (full log: $WORK/build.log)"; }

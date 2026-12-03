@@ -10,6 +10,7 @@
 > - A fix for the meeting indicator quitting the app on Wayland. [#17](https://github.com/tirtha4/Granola-for-Linux/pull/17) found the cause.
 > - System audio capture through Chromium's loopback, from [#19](https://github.com/tirtha4/Granola-for-Linux/pull/19) without its setuid sandbox part.
 > - `npm exec` instead of `npx`, from [#12](https://github.com/tirtha4/Granola-for-Linux/pull/12), and Electron checksum verification, from [#1](https://github.com/tirtha4/Granola-for-Linux/pull/1).
+- npm only installs build tools (node-gyp, node-addon-api) published at least 7 days ago, the idea of [#18](https://github.com/tirtha4/Granola-for-Linux/pull/18) using `--before` so it works on any npm.
 
 [Granola](https://www.granola.ai) only ships for macOS and Windows. It is an Electron app though, so the macOS `.dmg` already holds all of the app's JavaScript, which runs anywhere. It is just attached to a macOS runtime. This repo swaps in the Linux runtime and fixes what breaks. You get a real Linux app. No Wine, no VM, no emulation.
 
