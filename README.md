@@ -1,20 +1,26 @@
 # Granola on Linux
 
-> This fork of [tirtha4/Granola-for-Linux](https://github.com/tirtha4/Granola-for-Linux) gathers fixes for current Granola releases (7.891, Electron 45) and current distros while they wait upstream. On top of upstream it has:
->
-> - Support for Granola 7.749+, which no longer ships the source of its SQLite fork. The script builds the npm release with a patch, like upstream [#22](https://github.com/tirtha4/Granola-for-Linux/pull/22).
-- Support for Granola 7.891, whose SQLite fork moved to better-sqlite3-multiple-ciphers 13.x (Node-API), from [#23](https://github.com/tirtha4/Granola-for-Linux/pull/23) without its automatic updater.
-> - A clear error for Granola's stub installer, with the link to the full `.dmg`, like [#14](https://github.com/tirtha4/Granola-for-Linux/pull/14).
-> - The Electron binary renamed so Granola runs as a packaged app, like [#16](https://github.com/tirtha4/Granola-for-Linux/pull/16).
-> - An AppArmor profile for Ubuntu 23.10+, like [#15](https://github.com/tirtha4/Granola-for-Linux/pull/15).
-> - A fix for the meeting indicator quitting the app on Wayland. [#17](https://github.com/tirtha4/Granola-for-Linux/pull/17) found the cause.
-> - System audio capture through Chromium's loopback, from [#19](https://github.com/tirtha4/Granola-for-Linux/pull/19) without its setuid sandbox part.
-> - `npm exec` instead of `npx`, from [#12](https://github.com/tirtha4/Granola-for-Linux/pull/12), and Electron checksum verification, from [#1](https://github.com/tirtha4/Granola-for-Linux/pull/1).
-- npm only installs build tools (node-gyp, node-addon-api) published at least 7 days ago, the idea of [#18](https://github.com/tirtha4/Granola-for-Linux/pull/18) using `--before` so it works on any npm.
-- The compiler search finds `g++-16` and later, and the desktop entry has a single main category, from [#2](https://github.com/tirtha4/Granola-for-Linux/pull/2).
-- Untested arm64 support: the script picks the arm64 Electron and 7-Zip builds, from [#10](https://github.com/tirtha4/Granola-for-Linux/pull/10), and turns the meeting indicator's drag addon (x64 only) into a no-op there, the idea of [#11](https://github.com/tirtha4/Granola-for-Linux/pull/11).
-- Granola's real app icon for the launcher instead of the black wordmark, from [#8](https://github.com/tirtha4/Granola-for-Linux/pull/8), and a white tray icon (Granola's macOS menu-bar template, inverted at build time) so it shows on dark panels.
-- "Open Granola when you log in" works: Electron's login-item API does nothing on Linux, so a small entry-point shim backs it with `~/.config/autostart/granola.desktop`.
+This is vdemonchy's fork of [tirtha4/Granola-for-Linux](https://github.com/tirtha4/Granola-for-Linux), by way of [bryant1410's fork](https://github.com/bryant1410/Granola-for-Linux), kept working with current Granola (7.891.x). What it adds:
+
+**Current Granola**
+- Builds Granola 7.891.3 (Electron 45, better-sqlite3-multiple-ciphers 13.x). [#23](https://github.com/tirtha4/Granola-for-Linux/pull/23)
+- Builds 7.749+, which no longer ships the source of its SQLite fork, from a patched npm release. [#22](https://github.com/tirtha4/Granola-for-Linux/pull/22)
+- Clear error for the stub installer `.dmg`, with the link to the full one. [#14](https://github.com/tirtha4/Granola-for-Linux/pull/14)
+
+**App fixes**
+- Runs as a packaged app, so sign-in uses `granola://`. [#16](https://github.com/tirtha4/Granola-for-Linux/pull/16)
+- System audio capture through Chromium's loopback. [#19](https://github.com/tirtha4/Granola-for-Linux/pull/19)
+- Clicking the meeting indicator no longer quits the app on Wayland. [#17](https://github.com/tirtha4/Granola-for-Linux/pull/17)
+- "Open Granola when you log in" works, through `~/.config/autostart/granola.desktop`.
+- White tray icon that shows on dark panels (GNOME needs the AppIndicator extension).
+- Granola's real app icon in the launcher. [#8](https://github.com/tirtha4/Granola-for-Linux/pull/8)
+
+**Install and security**
+- AppArmor profile for Ubuntu 23.10+. [#15](https://github.com/tirtha4/Granola-for-Linux/pull/15)
+- Electron download checked against its published SHA-256. [#1](https://github.com/tirtha4/Granola-for-Linux/pull/1)
+- npm build tools must be at least 7 days old. [#18](https://github.com/tirtha4/Granola-for-Linux/pull/18)
+- `npm exec` instead of `npx`, finds g++ 16+, valid desktop entry. [#12](https://github.com/tirtha4/Granola-for-Linux/pull/12), [#2](https://github.com/tirtha4/Granola-for-Linux/pull/2)
+- arm64 builds (untested). [#10](https://github.com/tirtha4/Granola-for-Linux/pull/10), [#11](https://github.com/tirtha4/Granola-for-Linux/pull/11)
 
 [Granola](https://www.granola.ai) only ships for macOS and Windows. It is an Electron app though, so the macOS `.dmg` already holds all of the app's JavaScript, which runs anywhere. It is just attached to a macOS runtime. This repo swaps in the Linux runtime and fixes what breaks. You get a real Linux app. No Wine, no VM, no emulation.
 
