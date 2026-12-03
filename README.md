@@ -52,15 +52,17 @@ Tested on:
 |---|---|
 | ✅ | Notes, editor, sync, AI features, and search. The core app. |
 | ✅ | Sign-in with Google, Microsoft, or SSO |
+| ⚠️ | Adding a second account. Reported in upstream [#6](https://github.com/tirtha4/Granola-for-Linux/pull/6) to stay on the sign-in screen; its fix is not taken here because it makes Granola accept a `granola://login-complete` link at any time. |
 | ✅ | Encrypted local database that survives restarts |
 | ✅ | Microphone recording |
 | ✅ | Open Granola when you log in. The setting writes or removes `~/.config/autostart/granola.desktop`. On a fresh install Granola turns it on at first launch, as on macOS and Windows. |
-| ✅ | Closing the window hides Granola to the tray icon (GNOME needs the AppIndicator extension, which Ubuntu enables by default). Quit from the tray menu. |
-| ⚠️ | System audio capture through Chromium's output loopback, so the other side of a call is transcribed too. Tested by the author of [#19](https://github.com/tirtha4/Granola-for-Linux/pull/19) on Electron 44; not yet verified with Granola 7.821. |
-| ⚠️ | Meeting indicator. On Wayland the script stops its drag addon from calling Xlib, which used to quit the app on click. The indicator cannot be dragged there; on X11 it can. |
+| ✅ | Closing the window hides Granola to the tray. The script turns Granola's black macOS tray icon white so it shows on dark panels. Quit from the tray menu. On GNOME the tray needs the AppIndicator extension (Ubuntu enables it by default); without it no tray icon shows, and a closed window comes back by launching Granola again. |
+| ⚠️ | System audio capture through Chromium's output loopback, so the other side of a call is transcribed too. Tested by the author of [#19](https://github.com/tirtha4/Granola-for-Linux/pull/19) on Electron 44. With Granola 7.891.3 the capture opens a live "System audio" track on PipeWire; transcribing a real call is not yet verified. |
+| ⚠️ | Meeting indicator. On Wayland the script stops its drag addon from calling Xlib, which used to quit the app on click. The indicator cannot be dragged there; on X11 it can (x64 only: Granola ships no arm64 build of the drag addon). |
 | ❌ | Apple Calendar (EventKit). Google and Microsoft calendars still work, since those run on the server. |
-| ❌ | Global hotkeys |
-| ❌ | Auto-update. Run the script again with a newer `.dmg`. |
+| ⚠️ | Global hotkeys. On Linux Granola registers only Alt+Space (Quick Chat), and only when its server-side `quick_chat` flag is on. Not verified to fire, on X11 or Wayland. |
+| ❌ | Speaker detection through Granola's Chrome extension. The app has no Linux native-messaging host ("Native host not found" at startup); upstream [#5](https://github.com/tirtha4/Granola-for-Linux/pull/5) adds one. |
+| ❌ | Auto-update. Granola's updater only handles AppImages on Linux, so it does nothing. Download the newer full `.dmg` and run the script again. |
 
 ## Build it yourself
 
