@@ -26,6 +26,7 @@ if (process.platform === 'linux') {
   }
 
   require('./linux-autostart.js').install(app, appImage ? { launcher: appImage } : {});
+  require('./linux-login-guard.js').install(require('electron'));
 }
 
 require('./' + '@GRANOLA_MAIN@');

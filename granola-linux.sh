@@ -247,6 +247,28 @@ print("    routed system audio through Chromium's loopback capture")
 PYEOF
 
 
+step "Letting a second account finish signing in"
+
+# The browser hands sign-in back with granola://login-complete. Granola's
+# renderer drops that link unless it is on its /login-in-progress screen, and
+# adding a second account can leave it elsewhere, so the app stays on the
+# sign-in screen (upstream PR 6). Upstream's fix accepts the link at any time,
+# which lets any web page or app complete a sign-in. Here the renderer check is
+# turned off (same-length edit, as above), and app-shim/login-guard.js (wired up
+# in the next steps) passes a login-complete link to the app only within 10
+# minutes of the app opening Granola's own sign-in page.
+python3 - "$INSTALL_DIR/resources/app.asar" <<'PYEOF'
+import re, sys, pathlib
+p = pathlib.Path(sys.argv[1]); data = p.read_bytes()
+guard = re.compile(rb"isLoginInProgressRoute:([A-Za-z_$][\w$]*)(?=,calendarError:[\w$]+\}\)\)\{[\w$]+\(`info`,`login-complete-ignored-not-on-login-in-progress`)")
+found = guard.findall(data)
+if len(found) != 1:
+    sys.exit(f"expected one login-complete route check, found {len(found)}. Granola's bundler output may have changed")
+p.write_bytes(guard.sub(lambda m: b"isLoginInProgressRoute:" + b"1".ljust(len(m.group(1))), data))
+print("    login-complete no longer depends on the current screen (app-shim/login-guard.js gates it)")
+PYEOF
+
+
 step "Keeping the meeting indicator from quitting the app on Wayland"
 
 # Clicking or dragging the live meeting indicator calls startDrag() from
@@ -332,6 +354,7 @@ out = {
     "package.json": json.dumps(pkg, indent=2).encode() + b"\n",
     "linux-shim.js": (shim / "main.js").read_text().replace("'@GRANOLA_MAIN@'", json.dumps(main)).encode(),
     "linux-autostart.js": (shim / "autostart.js").read_bytes(),
+    "linux-login-guard.js": (shim / "login-guard.js").read_bytes(),
 }
 for name, content in out.items():
     (unpacked / name).write_bytes(content)
@@ -524,8 +547,12 @@ ELECTRON_RUN_AS_NODE=1 XDG_CONFIG_HOME="$WORK/xdg" "$INSTALL_DIR/granola" -e "
     if (!app.getLoginItemSettings().openAtLogin) throw new Error('autostart entry not written');
     app.setLoginItemSettings({ openAtLogin: false });
     if (app.getLoginItemSettings().openAtLogin) throw new Error('autostart entry not removed');
+    const guard = require(asar + '/linux-login-guard.js').createGuard();
+    if (!guard.reject('granola://login-complete?code=x')) throw new Error('login guard accepts an unsolicited login-complete');
+    guard.noteExternalOpen('https://api.granola.ai/v1/auth?sign_in_click_id=a');
+    if (guard.reject('granola://login-complete?code=x&signInClickId=a')) throw new Error('login guard rejects a pending sign-in');
   " || die "the login-item shim is broken"
-info "app.asar starts the Linux shim, and the login item toggles an autostart entry"
+info "app.asar starts the Linux shim, the login item toggles an autostart entry, and the login guard works"
 
 
 if [[ "$NO_DESKTOP" == 1 ]]; then
