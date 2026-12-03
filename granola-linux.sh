@@ -13,7 +13,14 @@ DESKTOP_FILE="${DESKTOP_FILE:-$HOME/.local/share/applications/granola.desktop}"
 # NO_DESKTOP=1 builds the app only: no desktop entry, no granola:// handler, no
 # sandbox check. make-appimage.sh uses it.
 NO_DESKTOP="${NO_DESKTOP:-0}"
-RES="Granola/Granola.app/Contents/Resources"
+# The .dmg holds Granola/Granola.app. The .zip from Granola's update feed
+# (what granola-update downloads, since the feed publishes its checksum) holds
+# Granola.app.
+case "$DMG" in
+  *.zip) APP="Granola.app" ;;
+  *)     APP="Granola/Granola.app" ;;
+esac
+RES="$APP/Contents/Resources"
 
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[1;36m==>\033[0m \033[1m%s\033[0m\n' "$*"; }
@@ -25,7 +32,7 @@ case "$(uname -m)" in
   *) die "unsupported architecture $(uname -m) (need x86-64 or arm64)" ;;
 esac
 
-[[ -n "$DMG" ]] || die "usage: $0 <path-to-granola.dmg>   (INSTALL_DIR=$INSTALL_DIR)
+[[ -n "$DMG" ]] || die "usage: $0 <path-to-granola.dmg or .zip>   (INSTALL_DIR=$INSTALL_DIR)
        get the full .dmg with: curl -fL -o Granola.dmg '$FULL_DMG_URL'"
 [[ -f "$DMG" ]] || die "no such file: $DMG"
 
@@ -76,7 +83,7 @@ if "$SEVENZZ" l "$DMG" 2>/dev/null | grep -q 'Install Granola\.app'; then
 fi
 
 "$SEVENZZ" e "$DMG" \
-  "Granola/Granola.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/Info.plist" \
+  "$APP/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources/Info.plist" \
   -o"$WORK/fw" -y >/dev/null || die "could not read the .dmg (is it a Granola disk image?)"
 EL_VER="$(grep -A1 CFBundleVersion "$WORK/fw/Info.plist" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 [[ -n "$EL_VER" ]] || die "could not determine the Electron version"
@@ -194,7 +201,7 @@ for path in icons:
     assert all(min(r[i:i + 3]) >= 128 for r in check for i in range(0, len(r), 4) if r[i + 3]), path
 print(f"    tray icon turned white: {', '.join(p.name for p in icons)}")
 PYEOF
-"$SEVENZZ" e "$DMG" "Granola/Granola.app/Contents/Info.plist" -o"$WORK/appinfo" -y >/dev/null 2>&1 || true
+"$SEVENZZ" e "$DMG" "$APP/Contents/Info.plist" -o"$WORK/appinfo" -y >/dev/null 2>&1 || true
 APP_VER="$(grep -A1 CFBundleShortVersionString "$WORK/appinfo/Info.plist" 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
 info "Granola ${APP_VER:-?} payload installed"
 

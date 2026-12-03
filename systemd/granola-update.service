@@ -1,0 +1,13 @@
+# Runs granola-update once. Installed by the steps in README.md ("Updates");
+# @REPO_DIR@ is replaced with the path of this repo.
+[Unit]
+Description=Update Granola from its release feed
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# granola-linux.sh needs node, npm, python3 and g++. If node comes from nvm or
+# similar, add its bin directory, e.g. Environment=PATH=%h/.nvm/versions/node/v24.0.0/bin:/usr/bin:/bin
+ExecStart=@REPO_DIR@/granola-update
+Nice=10

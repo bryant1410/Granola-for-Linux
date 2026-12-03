@@ -54,8 +54,8 @@ jobs:
 
       - name: Lint the scripts
         run: |
-          bash -n granola-linux.sh make-appimage.sh uninstall.sh
-          shellcheck -S warning granola-linux.sh make-appimage.sh uninstall.sh
+          bash -n granola-linux.sh make-appimage.sh uninstall.sh granola-update
+          shellcheck -S warning granola-linux.sh make-appimage.sh uninstall.sh granola-update
 
       - name: Unit tests
         run: node --test tests/*.test.js
@@ -75,6 +75,11 @@ jobs:
         run: |
           INSTALL_DIR="$RUNNER_TEMP/granola" DESKTOP_FILE="$RUNNER_TEMP/granola.desktop" \
             ./granola-linux.sh "$RUNNER_TEMP/dmg/Granola.dmg"
+
+      - name: Check for updates (granola-update)
+        run: |
+          INSTALL_DIR="$RUNNER_TEMP/granola" ./granola-update --check | tee "$RUNNER_TEMP/update.log"
+          grep -q 'up to date' "$RUNNER_TEMP/update.log"
 
       - name: Build the AppImage (make-appimage.sh)
         run: |

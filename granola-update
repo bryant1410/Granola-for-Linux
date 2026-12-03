@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Update a Granola built by this repo to the latest release.
+#
+#   ./granola-update [--check] [--appimage FILE]
+#
+# Granola's own updater does nothing on Linux. This reads the macOS update feed
+# Granola's updater uses, and when it lists a newer version than the installed
+# one, downloads that release's .zip, checks it against the feed's SHA-512, and
+# rebuilds with granola-linux.sh (or make-appimage.sh with --appimage).
+#
+#   --check            only report the installed and latest versions
+#   --appimage FILE    update the AppImage FILE (built by make-appimage.sh)
+#                      instead of the install in INSTALL_DIR
+#
+# A normal install is not rebuilt while Granola is running: granola-linux.sh
+# replaces the install folder, which would break the running app. Quit Granola
+# and run this again. An AppImage is rebuilt next to FILE and moved over it,
+# which a running copy survives.
+set -euo pipefail
+
+FEED="${GRANOLA_FEED:-https://api.granola.ai/v1/check-for-update}"
+INSTALL_DIR="${INSTALL_DIR:-$HOME/Applications/granola}"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CACHE_DIR="${CACHE_DIR:-$REPO_DIR/.cache}"
+
+die()  { printf 'granola-update: %s\n' "$*" >&2; exit 1; }
+info() { printf 'granola-update: %s\n' "$*"; }
+
+CHECK=0
+APPIMAGE=""
+while (( $# )); do
+  case "$1" in
+    --check) CHECK=1 ;;
+    --appimage) [[ $# -ge 2 ]] || die "--appimage needs a file"; APPIMAGE="$(realpath -- "$2")"; shift ;;
+    -h|--help) sed -n '2,18s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    *) die "unknown argument: $1 (see --help)" ;;
+  esac
+  shift
+done
+
+mkdir -p "$CACHE_DIR"
+# One run at a time: two rebuilds of the same install would clobber each other.
+exec 9>"$CACHE_DIR/granola-update.lock"
+flock -n 9 || die "another granola-update is running"
+
+WORK="$(mktemp -d "$CACHE_DIR/update.XXXXXX")"; trap 'rm -rf "$WORK"' EXIT
+
+# The feed is electron-builder's latest-mac.yml. Read its top-level keys only.
+feed="$(curl -fsSL --retry 3 "$FEED/latest-mac.yml")" || die "could not read $FEED/latest-mac.yml"
+key() { sed -n "s/^$1:[[:space:]]*//p" <<<"$feed" | tr -d "\"' \r" | head -1; }
+LATEST="$(key version)"
+ZIP_NAME="$(key path)"
+SHA512="$(key sha512)"
+[[ "$LATEST" =~ ^[0-9]+(\.[0-9]+)+$ ]] || die "unexpected version '$LATEST' in the feed"
+[[ "$ZIP_NAME" == "Granola-$LATEST-mac-universal.zip" ]] || die "unexpected file '$ZIP_NAME' in the feed"
+[[ "$SHA512" =~ ^[A-Za-z0-9+/]{86}==$ ]] || die "the feed has no SHA-512 for $ZIP_NAME"
+
+# The installed version, from the package.json granola-linux.sh writes.
+PKG="resources/app.asar.unpacked/package.json"
+if [[ -n "$APPIMAGE" ]]; then
+  [[ -f "$APPIMAGE" ]] || die "no such file: $APPIMAGE"
+  # The AppImage runtime extracts matching paths into ./squashfs-root.
+  ( cd "$WORK" && "$APPIMAGE" --appimage-extract "granola/$PKG" >/dev/null 2>&1 ) || true
+  PKG="$WORK/squashfs-root/granola/$PKG"
+  TARGET="$APPIMAGE"
+else
+  PKG="$INSTALL_DIR/$PKG"
+  TARGET="$INSTALL_DIR"
+fi
+[[ -f "$PKG" ]] || die "no Granola built by granola-linux.sh in $TARGET"
+INSTALLED="$(sed -n 's/^  "version":[[:space:]]*"\([^"]*\)".*/\1/p' "$PKG" | head -1)"
+[[ -n "$INSTALLED" ]] || die "could not read the installed version from $PKG"
+
+info "installed $INSTALLED, latest $LATEST ($TARGET)"
+if [[ "$INSTALLED" == "$LATEST" ]]; then
+  info "up to date"; exit 0
+fi
+if [[ "$(printf '%s\n%s\n' "$INSTALLED" "$LATEST" | sort -V | tail -1)" == "$INSTALLED" ]]; then
+  info "the installed version is newer than the feed; nothing to do"; exit 0
+fi
+if (( CHECK )); then
+  info "update available"; exit 0
+fi
+
+if [[ -z "$APPIMAGE" ]] && pgrep -f "^$INSTALL_DIR/granola( |$)" >/dev/null; then
+  msg="Granola $LATEST is available. Quit Granola, then run $REPO_DIR/granola-update."
+  info "$msg"
+  command -v notify-send >/dev/null && notify-send -a Granola "Granola update" "$msg" 2>/dev/null || true
+  exit 0
+fi
+
+info "downloading $ZIP_NAME"
+ZIP="$WORK/$ZIP_NAME"
+curl -fL --retry 3 --no-progress-meter -o "$ZIP" "$FEED/$ZIP_NAME" || die "download failed"
+want="$(base64 -d <<<"$SHA512" | od -An -v -tx1 | tr -d ' \n')"
+got="$(sha512sum "$ZIP" | cut -d' ' -f1)"
+[[ "$got" == "$want" ]] || die "$ZIP_NAME does not match the feed's SHA-512; not installing it"
+info "sha512 verified against the feed"
+
+if [[ -n "$APPIMAGE" ]]; then
+  # Build next to FILE, then rename over it: a running copy keeps the old file.
+  NEW="$(dirname "$APPIMAGE")/.$(basename "$APPIMAGE").new"
+  trap 'rm -rf "$WORK" "$NEW"' EXIT
+  "$REPO_DIR/make-appimage.sh" "$ZIP" "$NEW"
+  mv -f "$NEW" "$APPIMAGE"
+else
+  INSTALL_DIR="$INSTALL_DIR" "$REPO_DIR/granola-linux.sh" "$ZIP"
+fi
+info "updated $TARGET to Granola $LATEST"
