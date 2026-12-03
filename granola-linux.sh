@@ -508,6 +508,48 @@ command -v xdg-mime >/dev/null && xdg-mime default "$(basename "$DESKTOP_FILE")"
 fi
 
 
+step "Installing the Chrome extension's native messaging host"
+
+# Granola's Chrome extension (speaker detection in Google Meet) reaches the app
+# through a native messaging host named com.granola.app. Granola only starts
+# its side (a Unix socket) after it finds the host at
+# resources/native-host/chrome-extension-host, a macOS binary that is not
+# copied, so on Linux it logs "Native host not found" and the extension never
+# connects. native-host/ holds a small relay in its place (ported from upstream
+# PR 5), run by Granola's own Electron binary.
+#
+# Granola registers the host only in macOS and Windows browser folders, so the
+# manifest is written here, for each Chromium-based browser Granola supports
+# whose Linux profile folder exists. Only Granola's published extension may
+# start the host.
+NATIVE_DIR="$INSTALL_DIR/resources/native-host"
+mkdir -p "$NATIVE_DIR"
+install -m 755 "$REPO_DIR/native-host/chrome-extension-host" "$NATIVE_DIR/chrome-extension-host"
+install -m 644 "$REPO_DIR/native-host/bridge.js" "$NATIVE_DIR/bridge.js"
+if [[ "$NO_DESKTOP" != 1 ]]; then
+  registered=0
+  for browser in google-chrome chromium BraveSoftware/Brave-Browser microsoft-edge vivaldi; do
+    dir="${XDG_CONFIG_HOME:-$HOME/.config}/$browser"
+    [[ -d "$dir" ]] || continue
+    mkdir -p "$dir/NativeMessagingHosts"
+    cat > "$dir/NativeMessagingHosts/com.granola.app.json" <<EOF
+{
+  "name": "com.granola.app",
+  "description": "Granola meeting notes - consent messaging",
+  "path": "$NATIVE_DIR/chrome-extension-host",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://opaadbjlebbbnmjjgdmdllingedoleml/"]
+}
+EOF
+    info "registered for $browser"
+    registered=1
+  done
+  (( registered )) || info "no Chrome, Chromium, Brave, Edge or Vivaldi profile found; re-run after installing one"
+else
+  info "host installed; an AppImage registers no browser manifest (its path changes every run)"
+fi
+
+
 step "Smoke-testing the native module"
 
 NEED_TABLES_USED=0
@@ -560,6 +602,32 @@ ELECTRON_RUN_AS_NODE=1 XDG_CONFIG_HOME="$WORK/xdg" "$INSTALL_DIR/granola" -e "
     if (guard.reject('granola://login-complete?code=x&signInClickId=a')) throw new Error('login guard rejects a pending sign-in');
   " || die "the login-item shim is broken"
 info "app.asar starts the Linux shim, the login item toggles an autostart entry, and the login guard works"
+
+# Stand in for Granola's socket (one JSON message per line), start the host as
+# Chrome would, and pass one message each way. HOME picks the socket path.
+mkdir -p "$WORK/host-home"
+ELECTRON_RUN_AS_NODE=1 HOME="$WORK/host-home" "$INSTALL_DIR/granola" -e "
+    const net = require('net'), { spawn } = require('child_process');
+    const sock = require('$NATIVE_DIR/bridge.js').socketPath();
+    const fail = (m) => { console.error(m); process.exit(1); };
+    setTimeout(() => fail('no reply through the host within 20 s'), 20000).unref();
+    require('fs').rmSync(sock, { force: true });
+    const server = net.createServer((c) => {
+      let buf = '';
+      c.on('data', (d) => { buf += d; if (buf.endsWith('\n') && JSON.parse(buf).type === 'ping') c.write(JSON.stringify({ type: 'pong' }) + '\n'); });
+    }).listen(sock, () => {
+      require('fs').chmodSync(sock, 0o600);   // as Granola does; the host refuses a group/other-writable socket
+      const host = spawn('$NATIVE_DIR/chrome-extension-host', ['chrome-extension://opaadbjlebbbnmjjgdmdllingedoleml/'], { stdio: ['pipe', 'pipe', 'inherit'] });
+      host.stdout.on('data', (d) => {
+        if (d.length < 4 || JSON.parse(d.subarray(4, 4 + d.readUInt32LE(0))).type !== 'pong') fail('unexpected reply ' + d);
+        host.kill(); server.close(); require('fs').rmSync(sock, { force: true }); process.exit(0);
+      });
+      const body = Buffer.from(JSON.stringify({ type: 'ping' }));
+      const len = Buffer.alloc(4); len.writeUInt32LE(body.length);
+      host.stdin.write(Buffer.concat([len, body]));
+    });
+  " || die "the Chrome extension's native messaging host does not relay messages"
+info "the Chrome extension host relays messages both ways"
 
 
 if [[ "$NO_DESKTOP" == 1 ]]; then
