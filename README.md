@@ -70,7 +70,7 @@ Tested on:
 |---|---|
 | ✅ | Notes, editor, sync, AI features, and search. The core app. |
 | ✅ | Sign-in with Google, Microsoft, or SSO |
-| ⚠️ | Adding a second account. Reported in upstream [#6](https://github.com/tirtha4/Granola-for-Linux/pull/6) to stay on the sign-in screen; its fix is not taken here because it makes Granola accept a `granola://login-complete` link at any time. |
+| ⚠️ | Adding a second account. Granola only accepts the `granola://login-complete` link from the browser on its "login in progress" screen, so a second account could stay on the sign-in screen (upstream [#6](https://github.com/tirtha4/Granola-for-Linux/pull/6)). The script drops that screen check and `app-shim/login-guard.js` accepts the link only within 10 minutes of Granola opening its own sign-in page (once per sign-in). Tested with a stand-in link on Granola 7.891.3; a real second-account sign-in is not yet verified. |
 | ✅ | Encrypted local database that survives restarts |
 | ✅ | Microphone recording |
 | ✅ | Open Granola when you log in. The setting writes or removes `~/.config/autostart/granola.desktop`. On a fresh install Granola turns it on at first launch, as on macOS and Windows. |
@@ -93,7 +93,7 @@ If you would rather not run the script, the conversion takes six steps:
 5. Patch `app.asar`: make the platform string report `Windows` (Granola's API returns a 500 error for `platform=linux`, so sign-in fails without this) and switch the Linux display-media fallback from a silent fake loopback source to Chromium's real `loopback` capture.
 6. Rebuild `better-sqlite3-multiple-ciphers` for Linux using g++ 11 or newer. Granola's version adds an `updateHook()` that no public build has. Granola 7.452 ships the C++ source inside `app.asar.unpacked`. Granola 7.821 and later ship only the macOS binary, so the script builds the npm release with `patches/better-sqlite3-multiple-ciphers-<version>.patch`. The patch adds `updateHook()` and turns on `SQLITE_ENABLE_BYTECODE_VTAB` (Granola's query cache calls `tables_used()`). The 12.x patch (Granola 7.821) also makes the code build against V8 15 in Electron 45; 13.x (Granola 7.891) is a Node-API addon and needs no such fix, but needs `node-addon-api` and a forced build so its bundled prebuilts are not used.
 
-The script also points `app.asar`'s entry point at `app-shim/main.js`, which backs Electron's login-item API with an XDG autostart entry before it loads Granola (`node --test tests/*.test.js` tests it). Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
+The script also points `app.asar`'s entry point at `app-shim/main.js`, which backs Electron's login-item API with an XDG autostart entry and gates `granola://login-complete` links (`app-shim/login-guard.js`) before it loads Granola (`node --test tests/*.test.js` tests both). Four of those six fail with errors that do not point at the real cause. `granola-linux.sh` has the exact commands, with comments explaining each one.
 
 ## Notes
 
