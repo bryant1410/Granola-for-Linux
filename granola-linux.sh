@@ -366,6 +366,7 @@ out = {
     "linux-shim.js": (shim / "main.js").read_text().replace("'@GRANOLA_MAIN@'", json.dumps(main)).encode(),
     "linux-autostart.js": (shim / "autostart.js").read_bytes(),
     "linux-login-guard.js": (shim / "login-guard.js").read_bytes(),
+    "linux-nub-drag.js": (shim / "nub-drag.js").read_bytes(),
 }
 for name, content in out.items():
     (unpacked / name).write_bytes(content)
@@ -475,7 +476,22 @@ elif command -v wpctl >/dev/null 2>&1 && command -v pw-cli >/dev/null 2>&1; then
   WATCHER_PID=\$!
 fi
 
-"\$DIR/granola" --ozone-platform-hint=auto "\$@" &
+# Wayland does not let an app place its own windows, so GNOME centers Granola's
+# meeting indicator and ignores Granola's own docking and dragging. On a Wayland
+# session with XWayland, run Granola as an X11 client so the indicator docks to
+# the screen edge and can be dragged. GRANOLA_OZONE_PLATFORM=wayland keeps
+# native Wayland (the indicator stays centered); GRANOLA_OZONE_PLATFORM=x11
+# forces X11.
+case "\${GRANOLA_OZONE_PLATFORM:-}" in
+  x11|wayland) OZONE="--ozone-platform=\$GRANOLA_OZONE_PLATFORM" ;;
+  *) if [[ -n "\${WAYLAND_DISPLAY:-}" && -n "\${DISPLAY:-}" ]]; then
+       OZONE="--ozone-platform=x11"
+     else
+       OZONE="--ozone-platform-hint=auto"
+     fi ;;
+esac
+
+"\$DIR/granola" "\$OZONE" "\$@" &
 APP_PID=\$!
 
 cleanup() {
@@ -622,8 +638,10 @@ ELECTRON_RUN_AS_NODE=1 XDG_CONFIG_HOME="$WORK/xdg" "$INSTALL_DIR/granola" -e "
     if (!guard.reject('granola://login-complete?code=x')) throw new Error('login guard accepts an unsolicited login-complete');
     guard.noteExternalOpen('https://api.granola.ai/v1/auth?sign_in_click_id=a');
     if (guard.reject('granola://login-complete?code=x&signInClickId=a')) throw new Error('login guard rejects a pending sign-in');
+    const nub = require(asar + '/linux-nub-drag.js');
+    if (nub.isNativeWayland(['--ozone-platform=x11'], { WAYLAND_DISPLAY: 'wayland-0' })) throw new Error('indicator drag region would fight the X11 drag addon');
   " || die "the login-item shim is broken"
-info "app.asar starts the Linux shim, the login item toggles an autostart entry, and the login guard works"
+info "app.asar starts the Linux shim, the login item toggles an autostart entry, the login guard and the indicator drag shim load"
 
 # Stand in for Granola's socket (one JSON message per line), start the host as
 # Chrome would, and pass one message each way. HOME picks the socket path.
